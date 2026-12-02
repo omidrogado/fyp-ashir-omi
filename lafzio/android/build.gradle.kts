@@ -22,3 +22,23 @@ subprojects {
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }
+gradle.projectsEvaluated {
+    subprojects {
+        val javaTarget = tasks
+            .withType(org.gradle.api.tasks.compile.JavaCompile::class.java)
+            .firstOrNull()
+            ?.targetCompatibility
+        if (javaTarget != null) {
+            val normalized = if (javaTarget == "8") "1.8" else javaTarget
+            tasks
+                .withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile::class.java)
+                .configureEach {
+                    compilerOptions {
+                        jvmTarget.set(
+                            org.jetbrains.kotlin.gradle.dsl.JvmTarget.fromTarget(normalized)
+                        )
+                    }
+                }
+        }
+    }
+}
