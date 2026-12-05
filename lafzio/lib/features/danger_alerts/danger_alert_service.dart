@@ -1,11 +1,17 @@
 import 'dart:async';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:record/record.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../../core/services/notification_service.dart';
 import '../../core/services/permission_service.dart';
 import '../../ml/danger_sound_classifier.dart';
 
+/// Coordinates on-device YAMNet danger-sound monitoring, instant Android
+/// notifications, haptic alerts, and call-time mandatory protection.
 class DangerAlertService extends ChangeNotifier {
+  static const _kBgEnabled = 'danger_bg_enabled';
   static const int _windowSize = YamnetDangerClassifier.requiredSampleCount;
   static const int _hopSize = 7800;
   static const Duration _cooldownDuration = Duration(seconds: 4);
@@ -13,7 +19,9 @@ class DangerAlertService extends ChangeNotifier {
 
   final DangerClassifier _classifier;
   final PermissionService _permissionService;
-  final AudioRecorder _recorder = AudioRecorder();
+  AudioRecorder? _recorder;
+  final Future<void> Function({required String title, required String body})
+      _onNotify;
 
   final List<double> _sampleBuffer = [];
   final List<DangerDetection> _history = [];
@@ -34,8 +42,10 @@ class DangerAlertService extends ChangeNotifier {
   DangerAlertService({
     DangerClassifier? classifier,
     PermissionService? permissionService,
+    Future<void> Function({required String title, required String body})? onNotify,
   })  : _classifier = classifier ?? YamnetDangerClassifier(),
-        _permissionService = permissionService ?? PermissionService();
+        _permissionService = permissionService ?? PermissionService(),
+        _onNotify = onNotify ?? NotificationService.instance.showDangerAlert;
 
   bool get isMonitoring => _isMonitoring;
   bool get inCallMode => _inCallMode;
@@ -44,6 +54,14 @@ class DangerAlertService extends ChangeNotifier {
   String? get errorMessage => _errorMessage;
   DangerDetection? get activeAlert => _activeAlert;
   List<DangerDetection> get history => List.unmodifiable(_history);
+
+  Future<void> init() async {
+    final prefs = await SharedPreferences.getInstance();
+    _backgroundEnabled = prefs.getBool(_kBgEnabled) ?? false;
+    if (_backgroundEnabled && await _permissionService.hasMicrophonePermission()) {
+      await startMonitoring(inCall: false);
+    }
+  }
 
   Future<bool> startMonitoring({bool inCall = false}) async {
     _errorMessage = null;
@@ -65,7 +83,8 @@ class DangerAlertService extends ChangeNotifier {
 
     try {
       await _classifier.initialize();
-      final stream = await _recorder.startStream(
+      _recorder ??= AudioRecorder();
+      final stream = await _recorder!.startStream(
         const RecordConfig(
           encoder: AudioEncoder.pcm16bits,
           sampleRate: YamnetDangerClassifier.sampleRate,
@@ -101,8 +120,9 @@ class DangerAlertService extends ChangeNotifier {
     }
     await _audioSub?.cancel();
     _audioSub = null;
-    if (await _recorder.isRecording()) {
-      await _recorder.stop();
+    final recorder = _recorder;
+    if (recorder != null && await recorder.isRecording()) {
+      await recorder.stop();
     }
     _isMonitoring = false;
     _currentAudioLevel = 0.0;
@@ -123,6 +143,8 @@ class DangerAlertService extends ChangeNotifier {
 
   Future<void> setBackgroundEnabled(bool enabled) async {
     _backgroundEnabled = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kBgEnabled, enabled);
     if (enabled) {
       await startMonitoring(inCall: false);
     } else if (!_inCallMode) {
@@ -212,6 +234,13 @@ class DangerAlertService extends ChangeNotifier {
       _history.removeLast();
     }
 
+    HapticFeedback.heavyImpact();
+    _onNotify(
+      title: 'Danger Sound: ${detection.type.title}',
+      body:
+          '${detection.rawLabel} (${(detection.confidence * 100).round()}%) · ${detection.type.subtitle}',
+    );
+
     _autoDismissTimer?.cancel();
     _autoDismissTimer = Timer(_autoDismissDuration, dismissAlert);
     notifyListeners();
@@ -227,7 +256,7 @@ class DangerAlertService extends ChangeNotifier {
   void dispose() {
     _autoDismissTimer?.cancel();
     _audioSub?.cancel();
-    _recorder.dispose();
+    _recorder?.dispose();
     _classifier.dispose();
     super.dispose();
   }
