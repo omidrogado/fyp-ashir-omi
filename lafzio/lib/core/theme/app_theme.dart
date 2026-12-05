@@ -24,6 +24,9 @@ class AppTheme {
         onSurface: c.text,
       ),
       dividerColor: c.sep,
+      inputDecorationTheme: InputDecorationTheme(
+        hintStyle: TextStyle(color: c.secFaint),
+      ),
       splashFactory: InkRipple.splashFactory,
       extensions: [c],
     );

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import '../../../core/services/permission_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_text_styles.dart';
@@ -77,7 +76,7 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
           child: SafeArea(
             child: Column(
               children: [
-                const OnboardingTopBar(currentStep: 4, totalSteps: 4),
+                const OnboardingTopBar(currentStep: 5, totalSteps: 5),
                 Expanded(
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
@@ -152,22 +151,6 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
                           ],
                         ),
                         const SizedBox(height: 14),
-                        GroupedCard(
-                          children: [
-                            GroupedRow(
-                              icon: Icons.vibration_rounded,
-                              tileColor: c.tileType,
-                              title: 'Haptic alerts',
-                              subtitle:
-                                  'Feel a distinct buzz for messages, calls & danger',
-                              trailing: _ActionPill(
-                                label: 'Try it',
-                                onTap: () => HapticFeedback.heavyImpact(),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 8),
                           child: Text(

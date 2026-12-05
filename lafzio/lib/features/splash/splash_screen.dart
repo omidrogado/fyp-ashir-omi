@@ -75,7 +75,7 @@ class _SplashScreenState extends State<SplashScreen>
                 FadeTransition(
                   opacity: CurvedAnimation(
                     parent: _controller,
-                    curve: const Interval(0.3, 0.8, curve: Curves.easeOut),
+                    curve: const Interval(0.05, 0.55, curve: Curves.easeOut),
                   ),
                   child: Column(
                     children: [
@@ -93,11 +93,6 @@ class _SplashScreenState extends State<SplashScreen>
                   ),
                 ),
                 const Spacer(flex: 3),
-                Text(
-                  'Tap anywhere to skip',
-                  style: TextStyle(fontSize: 13, color: c.sec),
-                ),
-                const SizedBox(height: 28),
               ],
             ),
           ),

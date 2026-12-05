@@ -40,7 +40,7 @@ class _RoleScreenState extends State<RoleScreen> {
         child: SafeArea(
           child: Column(
             children: [
-              const OnboardingTopBar(currentStep: 2, totalSteps: 4),
+              const OnboardingTopBar(currentStep: 3, totalSteps: 5),
               Expanded(
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(20, 22, 20, 16),

@@ -110,6 +110,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         GroupedCard(
                           borderColor: c.accent,
                           borderWidth: 1.5,
+                          dividerIndent: 16,
                           children: [
                             Padding(
                               padding: const EdgeInsets.symmetric(
@@ -123,6 +124,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                   labelText: 'Phone number',
                                   labelStyle: TextStyle(color: c.sec),
                                   hintText: '+92 300 1234567',
+                                  hintStyle: TextStyle(color: c.secFaint),
                                 ),
                               ),
                             ),

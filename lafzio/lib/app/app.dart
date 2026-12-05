@@ -12,6 +12,7 @@ import '../features/onboarding/screens/permissions_screen.dart';
 import '../features/onboarding/screens/phone_screen.dart';
 import '../features/onboarding/screens/profile_screen.dart';
 import '../features/onboarding/screens/role_screen.dart';
+import '../features/onboarding/screens/theme_screen.dart';
 import '../features/splash/splash_screen.dart';
 import 'app_shell.dart';
 
@@ -86,17 +87,25 @@ class _LafzioAppState extends State<LafzioApp> {
           auth: widget.auth,
           onContinue: () => Navigator.of(c1).push(
             MaterialPageRoute<void>(
-              builder: (c2) => RoleScreen(
-                auth: widget.auth,
+              builder: (c2) => ThemeScreen(
+                themeMode: _themeMode,
+                onThemeModeChanged: _setThemeMode,
                 onContinue: () => Navigator.of(c2).push(
                   MaterialPageRoute<void>(
-                    builder: (c3) => ProfileScreen(
+                    builder: (c3) => RoleScreen(
                       auth: widget.auth,
                       onContinue: () => Navigator.of(c3).push(
                         MaterialPageRoute<void>(
-                          builder: (c4) => PermissionsScreen(
+                          builder: (c4) => ProfileScreen(
                             auth: widget.auth,
-                            onComplete: () => _goHome(c4),
+                            onContinue: () => Navigator.of(c4).push(
+                              MaterialPageRoute<void>(
+                                builder: (c5) => PermissionsScreen(
+                                  auth: widget.auth,
+                                  onComplete: () => _goHome(c5),
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       ),

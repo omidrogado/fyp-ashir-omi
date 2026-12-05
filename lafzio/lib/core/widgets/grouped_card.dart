@@ -8,11 +8,13 @@ class GroupedCard extends StatelessWidget {
     required this.children,
     this.borderColor,
     this.borderWidth = 0,
+    this.dividerIndent = 58,
   });
 
   final List<Widget> children;
   final Color? borderColor;
   final double borderWidth;
+  final double dividerIndent;
 
   @override
   Widget build(BuildContext context) {
@@ -35,7 +37,7 @@ class GroupedCard extends StatelessWidget {
               Divider(
                 height: 0.5,
                 thickness: 0.5,
-                indent: 58,
+                indent: dividerIndent,
                 color: c.sep,
               ),
           ],

@@ -79,7 +79,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         child: SafeArea(
           child: Column(
             children: [
-              const OnboardingTopBar(currentStep: 3, totalSteps: 4),
+              const OnboardingTopBar(currentStep: 4, totalSteps: 5),
               Expanded(
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(20, 22, 20, 16),

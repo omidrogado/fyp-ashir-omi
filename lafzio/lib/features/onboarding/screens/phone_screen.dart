@@ -88,7 +88,7 @@ class _PhoneScreenState extends State<PhoneScreen> {
         child: SafeArea(
           child: Column(
             children: [
-              const OnboardingTopBar(currentStep: 1, totalSteps: 4),
+              const OnboardingTopBar(currentStep: 1, totalSteps: 5),
               Expanded(
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
@@ -121,16 +121,15 @@ class _PhoneScreenState extends State<PhoneScreen> {
                       GroupedCard(
                         borderColor: c.accent,
                         borderWidth: 1.5,
+                        dividerIndent: 16,
                         children: [
                           _FieldRow(
                             controller: _nameCtrl,
                             label: 'Full name',
-                            hint: 'Ashir',
                           ),
                           _FieldRow(
                             controller: _usernameCtrl,
                             label: 'Username',
-                            hint: 'ashir_01',
                           ),
                           _FieldRow(
                             controller: _phoneCtrl,
@@ -194,13 +193,13 @@ class _FieldRow extends StatelessWidget {
   const _FieldRow({
     required this.controller,
     required this.label,
-    required this.hint,
+    this.hint,
     this.keyboardType,
   });
 
   final TextEditingController controller;
   final String label;
-  final String hint;
+  final String? hint;
   final TextInputType? keyboardType;
 
   @override
@@ -216,6 +215,7 @@ class _FieldRow extends StatelessWidget {
           border: InputBorder.none,
           labelText: label,
           hintText: hint,
+          hintStyle: TextStyle(color: c.secFaint),
           labelStyle: TextStyle(color: c.sec),
         ),
       ),
