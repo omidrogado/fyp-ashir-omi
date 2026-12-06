@@ -24,6 +24,7 @@ create table if not exists public.messages (
   sender_id uuid not null references public.profiles(id) on delete cascade,
   text text not null,
   status text not null default 'sent' check (status in ('sent', 'delivered', 'read')),
+  read_at timestamptz,
   created_at timestamptz not null default now()
 );
 
@@ -33,7 +34,7 @@ create table if not exists public.calls (
   caller_name text not null default '',
   callee_id uuid not null references public.profiles(id) on delete cascade,
   callee_name text not null default '',
-  status text not null default 'ringing' check (status in ('ringing', 'accepted', 'declined', 'ended')),
+  status text not null default 'calling' check (status in ('calling', 'ringing', 'accepted', 'declined', 'ended')),
   created_at timestamptz not null default now()
 );
 
@@ -73,9 +74,25 @@ create policy "Chats participant access"
   using (auth.uid() = user1_id or auth.uid() = user2_id)
   with check (auth.uid() = user1_id or auth.uid() = user2_id);
 
--- Messages: participants of the parent chat
-create policy "Messages participant access"
-  on public.messages for all to authenticated
+-- Messages: participants can read & update status; only sender can insert
+create policy "Messages participant select"
+  on public.messages for select to authenticated
+  using (
+    exists (
+      select 1 from public.chats c
+      where c.id = chat_id and (c.user1_id = auth.uid() or c.user2_id = auth.uid())
+    )
+  );
+create policy "Messages sender insert"
+  on public.messages for insert to authenticated
+  with check (
+    sender_id = auth.uid() and exists (
+      select 1 from public.chats c
+      where c.id = chat_id and (c.user1_id = auth.uid() or c.user2_id = auth.uid())
+    )
+  );
+create policy "Messages participant update"
+  on public.messages for update to authenticated
   using (
     exists (
       select 1 from public.chats c
@@ -83,7 +100,7 @@ create policy "Messages participant access"
     )
   )
   with check (
-    sender_id = auth.uid() and exists (
+    exists (
       select 1 from public.chats c
       where c.id = chat_id and (c.user1_id = auth.uid() or c.user2_id = auth.uid())
     )

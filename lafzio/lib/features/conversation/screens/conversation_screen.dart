@@ -79,6 +79,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
             _messages.add(msg);
           }
         });
+        if (msg.senderId != _myId && msg.status != MessageStatus.read) {
+          widget.repo.markIncomingRead(
+            chatId: widget.chat.chatId,
+            myUserId: _myId,
+          );
+        }
         _scrollToBottom();
       },
     );
@@ -194,7 +200,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                           text: msg.text,
                           isMine: isMine,
                           timeLabel: DateFormatter.chatTime(msg.createdAt),
-                          statusLabel: isMine ? _statusText(msg.status) : null,
+                          statusLabel: isMine ? _statusText(msg) : null,
                         );
                       },
                     ),
@@ -208,10 +214,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
     );
   }
 
-  String _statusText(MessageStatus s) => switch (s) {
+  String _statusText(ChatMessage msg) => switch (msg.status) {
         MessageStatus.sending => 'Sending',
         MessageStatus.sent => 'Sent',
         MessageStatus.delivered => 'Delivered',
-        MessageStatus.read => 'Read',
+        MessageStatus.read => msg.readAt != null
+            ? 'Read at ${DateFormatter.chatTime(msg.readAt!)}'
+            : 'Read',
       };
 }
