@@ -8,12 +8,14 @@ class PeerSearchResult {
     required this.name,
     required this.username,
     required this.phone,
+    this.avatarUrl,
   });
 
   final String id;
   final String name;
   final String username;
   final String phone;
+  final String? avatarUrl;
 }
 
 class ChatsRepository {
@@ -38,11 +40,20 @@ class ChatsRepository {
       final u2 = map['user2_id'] as String;
       final peerId = u1 == myUserId ? u2 : u1;
 
-      final peer = await SupabaseService.client
-          .from('profiles')
-          .select('name, username')
-          .eq('id', peerId)
-          .maybeSingle();
+      Map<String, dynamic>? peer;
+      try {
+        peer = await SupabaseService.client
+            .from('profiles')
+            .select('name, username, avatar_url')
+            .eq('id', peerId)
+            .maybeSingle();
+      } catch (_) {
+        peer = await SupabaseService.client
+            .from('profiles')
+            .select('name, username')
+            .eq('id', peerId)
+            .maybeSingle();
+      }
 
       final chat = ChatPreview(
         chatId: map['id'] as String,
@@ -50,9 +61,12 @@ class ChatsRepository {
         peerName: (peer?['name'] as String?) ?? 'User',
         peerUsername: (peer?['username'] as String?) ?? '',
         lastMessage: (map['last_message'] as String?) ?? '',
-        updatedAt: DateTime.tryParse(map['updated_at'] as String? ?? '') ??
-            DateTime.now(),
+        updatedAt:
+            (DateTime.tryParse(map['updated_at'] as String? ?? '') ??
+                    DateTime.now())
+                .toLocal(),
         paletteIndex: peerId.hashCode.abs(),
+        peerAvatarUrl: peer?['avatar_url'] as String?,
       );
       await _db.upsertChat(chat);
     }
@@ -68,20 +82,31 @@ class ChatsRepository {
     final q = query.trim();
     if (q.isEmpty || !SupabaseService.isReady) return [];
 
-    final rows = await SupabaseService.client
-        .from('profiles')
-        .select('id, name, username, phone')
-        .neq('id', myUserId)
-        .or('username.ilike.%$q%,phone.ilike.%$q%,name.ilike.%$q%')
-        .limit(20);
+    List<dynamic> rows;
+    try {
+      rows = await SupabaseService.client
+          .from('profiles')
+          .select('id, name, username, phone, avatar_url')
+          .neq('id', myUserId)
+          .or('username.ilike.%$q%,phone.ilike.%$q%,name.ilike.%$q%')
+          .limit(20);
+    } catch (_) {
+      rows = await SupabaseService.client
+          .from('profiles')
+          .select('id, name, username, phone')
+          .neq('id', myUserId)
+          .or('username.ilike.%$q%,phone.ilike.%$q%,name.ilike.%$q%')
+          .limit(20);
+    }
 
-    return (rows as List<dynamic>).map((r) {
+    return rows.map((r) {
       final m = r as Map<String, dynamic>;
       return PeerSearchResult(
         id: m['id'] as String,
         name: m['name'] as String? ?? 'User',
         username: m['username'] as String? ?? '',
         phone: m['phone'] as String? ?? '',
+        avatarUrl: m['avatar_url'] as String?,
       );
     }).toList();
   }
@@ -111,6 +136,7 @@ class ChatsRepository {
       lastMessage: '',
       updatedAt: DateTime.now(),
       paletteIndex: peer.id.hashCode.abs(),
+      peerAvatarUrl: peer.avatarUrl,
     );
     await _db.upsertChat(preview);
     return preview;

@@ -30,6 +30,7 @@ class ChatTile extends StatelessWidget {
               name: chat.peerName,
               size: 52,
               paletteIndex: chat.paletteIndex,
+              avatarUrl: chat.peerAvatarUrl,
             ),
             const SizedBox(width: 12),
             Expanded(

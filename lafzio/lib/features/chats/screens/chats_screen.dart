@@ -1,28 +1,34 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../../../core/services/supabase_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_text_styles.dart';
 import '../../../core/widgets/app_avatar.dart';
 import '../../../core/widgets/glass_button.dart';
-import '../../../core/widgets/glass_container.dart';
 import '../../auth/auth_controller.dart';
 import '../chats_repository.dart';
 import '../models/chat_preview.dart';
 import '../widgets/chat_tile.dart';
 import '../widgets/story_avatar.dart';
 
-/// Chats tab matching `Chats` in `lafzio-ui.html`, plus New Chat user search.
+/// Chats tab matching `Lafzio: Chats` redesign:
+/// ambient gradient header with Lafzio wordmark, collapsible live circles into
+/// a top mini stack on scroll, pill search bar, and scrollable chat list.
 class ChatsScreen extends StatefulWidget {
   const ChatsScreen({
     super.key,
     required this.auth,
     required this.repo,
     required this.onOpenChat,
+    this.onlineUserIds,
+    this.onUnreadCountChanged,
   });
 
   final AuthController auth;
   final ChatsRepository repo;
   final ValueChanged<ChatPreview> onOpenChat;
+  final ValueListenable<Set<String>>? onlineUserIds;
+  final ValueChanged<int>? onUnreadCountChanged;
 
   @override
   State<ChatsScreen> createState() => _ChatsScreenState();
@@ -30,19 +36,85 @@ class ChatsScreen extends StatefulWidget {
 
 class _ChatsScreenState extends State<ChatsScreen> {
   final _searchCtrl = TextEditingController();
+  final _searchFocus = FocusNode();
+  final _listCtrl = ScrollController();
   List<ChatPreview> _chats = [];
   bool _loading = true;
+  bool _collapsed = false;
+  DateTime _collapsedAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
   void initState() {
     super.initState();
+    _searchFocus.addListener(_onSearchFocusChanged);
+    _listCtrl.addListener(_onListScroll);
+    widget.onlineUserIds?.addListener(_onOnlineChanged);
     _load();
   }
 
   @override
+  void didUpdateWidget(covariant ChatsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.onlineUserIds != widget.onlineUserIds) {
+      oldWidget.onlineUserIds?.removeListener(_onOnlineChanged);
+      widget.onlineUserIds?.addListener(_onOnlineChanged);
+    }
+  }
+
+  void _onOnlineChanged() {
+    if (!mounted) return;
+    final onlineIds = widget.onlineUserIds?.value ?? const <String>{};
+    final hasOnline = _chats.any((ch) => onlineIds.contains(ch.peerId));
+    setState(() {
+      if (!hasOnline) _collapsed = false;
+    });
+  }
+
+  void _onSearchFocusChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _onListScroll() {
+    if (!_listCtrl.hasClients) return;
+    final t = _listCtrl.offset;
+    if (!_collapsed && t > 32) {
+      _collapsedAt = DateTime.now();
+      setState(() => _collapsed = true);
+    } else if (_collapsed &&
+        t <= 4 &&
+        DateTime.now().difference(_collapsedAt) >
+            const Duration(milliseconds: 550)) {
+      setState(() => _collapsed = false);
+    }
+  }
+
+  void _expandStories() {
+    if (_listCtrl.hasClients && _listCtrl.offset > 0) {
+      _listCtrl.animateTo(
+        0,
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeOutCubic,
+      );
+    }
+    if (_collapsed) {
+      setState(() => _collapsed = false);
+    }
+  }
+
+  @override
   void dispose() {
+    _searchFocus.removeListener(_onSearchFocusChanged);
+    _listCtrl.removeListener(_onListScroll);
+    widget.onlineUserIds?.removeListener(_onOnlineChanged);
+    _searchFocus.dispose();
     _searchCtrl.dispose();
+    _listCtrl.dispose();
     super.dispose();
+  }
+
+  void _emitUnreadCount(List<ChatPreview> chats) {
+    final unread = chats.where((ch) => ch.unreadCount > 0).length;
+    widget.onUnreadCountChanged?.call(unread);
   }
 
   Future<void> _load() async {
@@ -52,16 +124,26 @@ class _ChatsScreenState extends State<ChatsScreen> {
         _chats = cached;
         _loading = false;
       });
+      _emitUnreadCount(cached);
     }
     final uid = widget.auth.currentUser?.id;
     if (uid != null) {
       try {
         final synced = await widget.repo.syncRemoteChats(uid);
-        if (mounted) setState(() => _chats = synced);
+        if (mounted) {
+          setState(() => _chats = synced);
+          _emitUnreadCount(synced);
+        }
       } catch (_) {
         // Keep cached chats offline
       }
     }
+  }
+
+  Future<void> _openChat(ChatPreview chat) async {
+    await widget.repo.markRead(chat.chatId);
+    widget.onOpenChat(chat);
+    _load();
   }
 
   Future<void> _openNewChatSheet() async {
@@ -99,36 +181,57 @@ class _ChatsScreenState extends State<ChatsScreen> {
                 ch.peerUsername.toLowerCase().contains(query) ||
                 ch.lastMessage.toLowerCase().contains(query))
             .toList();
+    final onlineIds = widget.onlineUserIds?.value ?? const <String>{};
+    final onlineChats =
+        _chats.where((ch) => onlineIds.contains(ch.peerId)).toList();
+    final topGlow = Color.alphaBlend(c.accentSoft, c.bg);
 
-    return SafeArea(
-      bottom: false,
-      child: RefreshIndicator(
-        onRefresh: _load,
-        child: CustomScrollView(
-          slivers: [
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+    return Container(
+      decoration: BoxDecoration(
+        color: c.bg,
+        gradient: RadialGradient(
+          center: const Alignment(0, -1.06),
+          radius: 1.05,
+          stops: const [0.0, 0.72],
+          colors: [topGlow, c.bg],
+        ),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            // Header: Lafzio wordmark + collapsed mini stack + New chat button
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 16, 0),
+              child: SizedBox(
+                height: 44,
+                child: Stack(
+                  alignment: Alignment.center,
                   children: [
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        GlassContainer(
-                          height: 44,
-                          borderRadius: 22,
-                          padding: const EdgeInsets.symmetric(horizontal: 18),
-                          borderColor: c.hairline,
-                          borderWidth: 0.6,
-                          child: Center(
-                            child: Text(
-                              SupabaseService.isReady ? 'Live' : 'Offline',
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
-                                color: c.accent,
-                              ),
+                        ShaderMask(
+                          blendMode: BlendMode.srcIn,
+                          shaderCallback: (bounds) => LinearGradient(
+                            begin: Alignment.centerLeft,
+                            end: Alignment.centerRight,
+                            stops: const [0.3, 1.0],
+                            colors: [c.accent, const Color(0xFF5BE0FF)],
+                          ).createShader(bounds),
+                          child: const Text(
+                            'Lafzio',
+                            style: TextStyle(
+                              fontFamilyFallback: [
+                                'Fredoka',
+                                'Nunito',
+                                'sans-serif-rounded',
+                              ],
+                              fontSize: 31,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: -0.3,
+                              height: 1.1,
+                              color: Colors.white,
                             ),
                           ),
                         ),
@@ -139,107 +242,222 @@ class _ChatsScreenState extends State<ChatsScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    Text('Chats', style: AppTextStyles.largeTitle(c.text)),
-                    const SizedBox(height: 12),
-                    Container(
-                      height: 40,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      decoration: BoxDecoration(
-                        color: c.searchBg,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.search_rounded, size: 19, color: c.sec),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TextField(
-                              controller: _searchCtrl,
-                              onChanged: (_) => setState(() {}),
-                              style: TextStyle(fontSize: 16, color: c.text),
-                              decoration: InputDecoration(
-                                border: InputBorder.none,
-                                isDense: true,
-                                hintText: 'Search',
-                                hintStyle: TextStyle(color: c.sec, fontSize: 16),
+                    if (onlineChats.isNotEmpty)
+                      IgnorePointer(
+                        ignoring: !_collapsed,
+                        child: GestureDetector(
+                          onTap: _expandStories,
+                          child: AnimatedSlide(
+                            duration: const Duration(milliseconds: 350),
+                            curve: Curves.easeOutCubic,
+                            offset:
+                                _collapsed ? Offset.zero : const Offset(0, 0.25),
+                            child: AnimatedOpacity(
+                              duration: const Duration(milliseconds: 260),
+                              opacity: _collapsed ? 1.0 : 0.0,
+                              child: AnimatedScale(
+                                duration: const Duration(milliseconds: 420),
+                                curve: Curves.easeOutBack,
+                                scale: _collapsed ? 1.0 : 0.5,
+                                child: _MiniStoryStack(
+                                  chats: onlineChats.take(3).toList(),
+                                ),
                               ),
                             ),
                           ),
-                        ],
-                      ),
-                    ),
-                    if (_chats.isNotEmpty) ...[
-                      const SizedBox(height: 16),
-                      SizedBox(
-                        height: 94,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: _chats.length.clamp(0, 6),
-                          separatorBuilder: (_, __) => const SizedBox(width: 8),
-                          itemBuilder: (_, i) {
-                            final chat = _chats[i];
-                            return StoryAvatar(
-                              name: chat.peerName,
-                              paletteIndex: chat.paletteIndex,
-                              onTap: () => widget.onOpenChat(chat),
-                            );
-                          },
                         ),
                       ),
-                    ],
                   ],
                 ),
               ),
             ),
-            if (_loading)
-              const SliverFillRemaining(
-                child: Center(child: CircularProgressIndicator()),
-              )
-            else if (filtered.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(32, 40, 32, 110),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.chat_bubble_outline_rounded,
-                        size: 46,
-                        color: c.secFaint,
+
+            // Live circles row (only shown when peers are actually online)
+            if (onlineChats.isNotEmpty)
+              ClipRect(
+                child: AnimatedAlign(
+                  duration: const Duration(milliseconds: 450),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.topCenter,
+                  heightFactor: _collapsed ? 0.0 : 1.0,
+                  child: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 260),
+                    opacity: _collapsed ? 0.0 : 1.0,
+                    child: AnimatedScale(
+                      duration: const Duration(milliseconds: 450),
+                      curve: Curves.easeOutCubic,
+                      alignment: Alignment.topCenter,
+                      scale: _collapsed ? 0.88 : 1.0,
+                      child: SizedBox(
+                        height: 112,
+                        child: ListView.separated(
+                          padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+                          scrollDirection: Axis.horizontal,
+                          itemCount: onlineChats.length.clamp(0, 8),
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(width: 14),
+                          itemBuilder: (_, i) {
+                            final chat = onlineChats[i];
+                            return StoryAvatar(
+                              name: chat.peerName,
+                              paletteIndex: chat.paletteIndex,
+                              avatarUrl: chat.peerAvatarUrl,
+                              onTap: () => _openChat(chat),
+                            );
+                          },
+                        ),
                       ),
-                      const SizedBox(height: 12),
-                      Text(
-                        'No conversations yet',
-                        style: AppTextStyles.bodyBold(c.text),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Tap the compose icon at the top right to search a friend by username or phone.',
-                        textAlign: TextAlign.center,
-                        style: AppTextStyles.secondary(c.sec),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
-              )
-            else
-              SliverPadding(
-                padding: const EdgeInsets.only(top: 8, bottom: 110),
-                sliver: SliverList.builder(
-                  itemCount: filtered.length,
-                  itemBuilder: (_, i) {
-                    final chat = filtered[i];
-                    return ChatTile(
-                      chat: chat,
-                      onTap: () async {
-                        await widget.repo.markRead(chat.chatId);
-                        widget.onOpenChat(chat);
-                        _load();
-                      },
-                    );
-                  },
+              ),
+
+            // Pill search bar
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              height: 44,
+              margin: const EdgeInsets.fromLTRB(18, 16, 18, 0),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: c.searchBg,
+                borderRadius: BorderRadius.circular(22),
+                border: _searchFocus.hasFocus
+                    ? Border.all(color: c.accent, width: 2)
+                    : null,
+                boxShadow: _searchFocus.hasFocus
+                    ? [
+                        BoxShadow(
+                          color: c.accentSoft,
+                          spreadRadius: 4,
+                        ),
+                      ]
+                    : null,
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.search_rounded, size: 19, color: c.sec),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _searchCtrl,
+                      focusNode: _searchFocus,
+                      onChanged: (_) => setState(() {}),
+                      style: TextStyle(fontSize: 17, color: c.text),
+                      decoration: InputDecoration(
+                        border: InputBorder.none,
+                        isDense: true,
+                        hintText: 'Search',
+                        hintStyle: TextStyle(color: c.sec, fontSize: 17),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            // Scrollable chat list
+            Expanded(
+              child: RefreshIndicator(
+                onRefresh: _load,
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : filtered.isEmpty
+                        ? LayoutBuilder(
+                            builder: (context, constraints) =>
+                                SingleChildScrollView(
+                              physics: const AlwaysScrollableScrollPhysics(),
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  minHeight: constraints.maxHeight,
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    32,
+                                    40,
+                                    32,
+                                    118,
+                                  ),
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        Icons.chat_bubble_outline_rounded,
+                                        size: 46,
+                                        color: c.secFaint,
+                                      ),
+                                      const SizedBox(height: 12),
+                                      Text(
+                                        query.isEmpty
+                                            ? 'No conversations yet'
+                                            : 'No matching chats',
+                                        style: AppTextStyles.bodyBold(c.text),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        query.isEmpty
+                                            ? 'Tap the compose icon at the top right to search a friend by username or phone.'
+                                            : 'Try searching another name or username.',
+                                        textAlign: TextAlign.center,
+                                        style: AppTextStyles.secondary(c.sec),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          )
+                        : ListView.builder(
+                            controller: _listCtrl,
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            padding: const EdgeInsets.only(top: 12, bottom: 118),
+                            itemCount: filtered.length,
+                            itemBuilder: (_, i) {
+                              final chat = filtered[i];
+                              return ChatTile(
+                                chat: chat,
+                                onTap: () => _openChat(chat),
+                              );
+                            },
+                          ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniStoryStack extends StatelessWidget {
+  const _MiniStoryStack({required this.chats});
+
+  final List<ChatPreview> chats;
+
+  @override
+  Widget build(BuildContext context) {
+    if (chats.isEmpty) return const SizedBox.shrink();
+    const size = 36.0;
+    const step = 25.0; // 36 - 11px overlap
+    return Semantics(
+      button: true,
+      label: 'Show live users',
+      excludeSemantics: true,
+      child: SizedBox(
+        width: size + (chats.length - 1) * step,
+        height: size,
+        child: Stack(
+          children: [
+            for (var i = 0; i < chats.length; i++)
+              Positioned(
+                left: i * step,
+                child: StoryRingAvatar(
+                  name: chats[i].peerName,
+                  size: size,
+                  ringWidth: 2,
+                  gapWidth: 1.5,
+                  showGlow: false,
+                  paletteIndex: chats[i].paletteIndex,
+                  avatarUrl: chats[i].peerAvatarUrl,
                 ),
               ),
           ],
@@ -396,6 +614,7 @@ class _NewChatSheetState extends State<_NewChatSheet> {
                       name: peer.name,
                       size: 44,
                       paletteIndex: peer.id.hashCode.abs(),
+                      avatarUrl: peer.avatarUrl,
                     ),
                     title: Text(peer.name, style: AppTextStyles.bodyBold(c.text)),
                     subtitle: Text(
