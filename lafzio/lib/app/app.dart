@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../core/services/display_settings.dart';
 import '../core/services/local_db_service.dart';
 import '../core/theme/app_theme.dart';
 import '../features/auth/auth_controller.dart';
@@ -33,36 +33,15 @@ class LafzioApp extends StatefulWidget {
 }
 
 class _LafzioAppState extends State<LafzioApp> {
-  static const _kThemeMode = 'app_theme_mode';
-
   final _navKey = GlobalKey<NavigatorState>();
   late final CallService _callService = CallService(LocalDbService.instance);
-  ThemeMode _themeMode = ThemeMode.light;
+  final DisplaySettings _display = DisplaySettings();
   late bool _showingSplash = !widget.skipSplash;
 
   @override
   void initState() {
     super.initState();
-    _loadTheme();
-  }
-
-  Future<void> _loadTheme() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_kThemeMode);
-    if (!mounted) return;
-    setState(() {
-      _themeMode = switch (raw) {
-        'dark' => ThemeMode.dark,
-        'system' => ThemeMode.system,
-        _ => ThemeMode.light,
-      };
-    });
-  }
-
-  Future<void> _setThemeMode(ThemeMode mode) async {
-    setState(() => _themeMode = mode);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kThemeMode, mode.name);
+    _display.load();
   }
 
   void _openLogin(BuildContext context) {
@@ -88,8 +67,8 @@ class _LafzioAppState extends State<LafzioApp> {
           onContinue: () => Navigator.of(c1).push(
             MaterialPageRoute<void>(
               builder: (c2) => ThemeScreen(
-                themeMode: _themeMode,
-                onThemeModeChanged: _setThemeMode,
+                themeMode: _display.themeMode,
+                onThemeModeChanged: _display.setThemeMode,
                 onContinue: () => Navigator.of(c2).push(
                   MaterialPageRoute<void>(
                     builder: (c3) => RoleScreen(
@@ -128,67 +107,78 @@ class _LafzioAppState extends State<LafzioApp> {
   @override
   void dispose() {
     _callService.dispose();
+    _display.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Lafzio',
-      debugShowCheckedModeBanner: false,
-      navigatorKey: _navKey,
-      theme: AppTheme.light(),
-      darkTheme: AppTheme.dark(),
-      themeMode: _themeMode,
-      builder: (context, child) {
-        return Stack(
-          children: [
-            if (child != null) child,
-            Positioned(
-              left: 0,
-              right: 0,
-              top: 0,
-              child: Material(
-                color: Colors.transparent,
-                child: ListenableBuilder(
-                  listenable: widget.dangerService,
-                  builder: (context, _) => DangerAlertBanner(
-                    detection: widget.dangerService.activeAlert,
-                    onDismiss: widget.dangerService.dismissAlert,
+    return ListenableBuilder(
+      listenable: _display,
+      builder: (context, _) => MaterialApp(
+        title: 'Lafzio',
+        debugShowCheckedModeBanner: false,
+        navigatorKey: _navKey,
+        theme: AppTheme.light(),
+        darkTheme: AppTheme.dark(),
+        themeMode: _display.themeMode,
+        builder: (context, child) {
+          final mq = MediaQuery.of(context);
+          return MediaQuery(
+            data: mq.copyWith(
+              textScaler: TextScaler.linear(_display.textScale),
+              disableAnimations:
+                  mq.disableAnimations || _display.reduceMotion,
+            ),
+            child: Stack(
+              children: [
+                if (child != null) child,
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: 0,
+                  child: Material(
+                    color: Colors.transparent,
+                    child: ListenableBuilder(
+                      listenable: widget.dangerService,
+                      builder: (context, _) => DangerAlertBanner(
+                        detection: widget.dangerService.activeAlert,
+                        onDismiss: widget.dangerService.dismissAlert,
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ),
-          ],
-        );
-      },
-      home: ListenableBuilder(
-        listenable: widget.auth,
-        builder: (context, _) {
-          if (_showingSplash) {
-            return SplashScreen(
-              onFinished: () {
-                if (mounted) setState(() => _showingSplash = false);
-              },
-            );
-          }
-          if (widget.auth.isLoggedIn) {
-            return AppShell(
-              auth: widget.auth,
-              callService: _callService,
-              dangerService: widget.dangerService,
-              themeMode: _themeMode,
-              onThemeModeChanged: _setThemeMode,
-              onLoggedOut: () => setState(() {}),
-            );
-          }
-          return Builder(
-            builder: (ctx) => GetStartedScreen(
-              onGetStarted: () => _startOnboarding(ctx),
-              onAlreadyHaveAccount: () => _openLogin(ctx),
+              ],
             ),
           );
         },
+        home: ListenableBuilder(
+          listenable: widget.auth,
+          builder: (context, _) {
+            if (_showingSplash) {
+              return SplashScreen(
+                onFinished: () {
+                  if (mounted) setState(() => _showingSplash = false);
+                },
+              );
+            }
+            if (widget.auth.isLoggedIn) {
+              return AppShell(
+                auth: widget.auth,
+                callService: _callService,
+                dangerService: widget.dangerService,
+                displaySettings: _display,
+                onLoggedOut: () => setState(() {}),
+              );
+            }
+            return Builder(
+              builder: (ctx) => GetStartedScreen(
+                onGetStarted: () => _startOnboarding(ctx),
+                onAlreadyHaveAccount: () => _openLogin(ctx),
+              ),
+            );
+          },
+        ),
       ),
     );
   }

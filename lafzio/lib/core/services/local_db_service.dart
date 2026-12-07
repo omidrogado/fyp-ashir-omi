@@ -16,7 +16,7 @@ class LocalDbService {
     final dbPath = await getDatabasesPath();
     _db = await openDatabase(
       p.join(dbPath, 'lafzio_local.db'),
-      version: 1,
+      version: 3,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE chats (
@@ -27,7 +27,8 @@ class LocalDbService {
             last_message TEXT NOT NULL DEFAULT '',
             updated_at INTEGER NOT NULL,
             unread_count INTEGER NOT NULL DEFAULT 0,
-            palette_index INTEGER NOT NULL DEFAULT 0
+            palette_index INTEGER NOT NULL DEFAULT 0,
+            peer_avatar_url TEXT
           )
         ''');
         await db.execute('''
@@ -37,7 +38,8 @@ class LocalDbService {
             sender_id TEXT NOT NULL,
             text TEXT NOT NULL,
             created_at INTEGER NOT NULL,
-            status TEXT NOT NULL DEFAULT 'sent'
+            status TEXT NOT NULL DEFAULT 'sent',
+            read_at INTEGER
           )
         ''');
         await db.execute(
@@ -54,6 +56,15 @@ class LocalDbService {
             palette_index INTEGER NOT NULL DEFAULT 0
           )
         ''');
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute('ALTER TABLE messages ADD COLUMN read_at INTEGER');
+        }
+        if (oldVersion < 3) {
+          await db
+              .execute('ALTER TABLE chats ADD COLUMN peer_avatar_url TEXT');
+        }
       },
     );
     return _db!;
