@@ -59,19 +59,33 @@ class _CallScreenState extends State<CallScreen> {
     super.dispose();
   }
 
+  void _handleEnd() {
+    if (_closed) return;
+    _closed = true;
+    Navigator.of(context).pop();
+    unawaited(widget.callService.endCall());
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return ListenableBuilder(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleEnd();
+      },
+      child: ListenableBuilder(
       listenable: widget.callService,
       builder: (context, _) {
         final svc = widget.callService;
         final isConnected = svc.phase == CallPhase.connected;
+        final showVideo = isConnected && svc.hasRemoteVideo;
         final statusText = switch (svc.phase) {
           CallPhase.calling => 'Calling…',
           CallPhase.ringing => 'Ringing…',
           CallPhase.connecting => 'Connecting…',
           CallPhase.connected => DateFormatter.duration(_elapsed),
+          CallPhase.failed => 'Connection failed',
           _ => 'Connecting…',
         };
 
@@ -80,7 +94,7 @@ class _CallScreenState extends State<CallScreen> {
           body: Stack(
             fit: StackFit.expand,
             children: [
-              if (isConnected)
+              if (showVideo)
                 RTCVideoView(
                   svc.remoteRenderer,
                   objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
@@ -121,6 +135,8 @@ class _CallScreenState extends State<CallScreen> {
                           padding: const EdgeInsets.symmetric(horizontal: 32),
                           child: Text(
                             svc.error!,
+                            maxLines: 5,
+                            overflow: TextOverflow.ellipsis,
                             textAlign: TextAlign.center,
                             style: TextStyle(fontSize: 13, color: c.sec),
                           ),
@@ -200,17 +216,14 @@ class _CallScreenState extends State<CallScreen> {
                   onToggleMute: svc.toggleMute,
                   onToggleCamera: svc.toggleCamera,
                   onSwitchCamera: svc.switchCamera,
-                  onEndCall: () async {
-                    _closed = true;
-                    await svc.endCall();
-                    if (context.mounted) Navigator.of(context).pop();
-                  },
+                  onEndCall: _handleEnd,
                 ),
               ),
             ],
           ),
         );
       },
+    ),
     );
   }
 }
