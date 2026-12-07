@@ -7,6 +7,7 @@ create table if not exists public.profiles (
   username text not null unique,
   phone text not null unique,
   role text not null check (role in ('deaf', 'hearing')),
+  avatar_url text,
   created_at timestamptz not null default now()
 );
 

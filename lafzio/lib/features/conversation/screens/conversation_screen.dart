@@ -155,6 +155,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                         name: widget.chat.peerName,
                         size: 34,
                         paletteIndex: widget.chat.paletteIndex,
+                        avatarUrl: widget.chat.peerAvatarUrl,
                       ),
                       const SizedBox(height: 2),
                       Text(

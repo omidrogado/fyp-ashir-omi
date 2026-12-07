@@ -69,17 +69,32 @@ class AuthController extends ChangeNotifier {
 
   Future<void> updateProfile({
     String? name,
+    String? about,
     UserRole? role,
     String? photoPath,
   }) async {
     if (_currentUser == null) return;
+    final cleanName = name?.trim();
+    final encodedAvatar =
+        photoPath != null ? await AuthRepository.encodeAvatarDataUrl(photoPath) : null;
     _currentUser = _currentUser!.copyWith(
-      name: name,
+      name: (cleanName != null && cleanName.isNotEmpty) ? cleanName : null,
+      about: about?.trim(),
       role: role,
-      photoPath: photoPath,
+      photoPath: encodedAvatar ?? photoPath,
     );
     await _repo.saveLocalProfile(_currentUser!);
     notifyListeners();
+    try {
+      await _repo.updateRemoteProfile(
+        userId: _currentUser!.id,
+        name: (cleanName != null && cleanName.isNotEmpty) ? cleanName : null,
+        role: role,
+        avatarUrl: encodedAvatar,
+      );
+    } catch (_) {
+      // Keep local update if offline; remote sync retries on next edit
+    }
   }
 
   Future<void> logout() async {

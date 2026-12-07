@@ -9,6 +9,7 @@ class ChatPreview {
     this.unreadCount = 0,
     this.isOnline = false,
     this.paletteIndex = 0,
+    this.peerAvatarUrl,
   });
 
   final String chatId;
@@ -20,6 +21,7 @@ class ChatPreview {
   final int unreadCount;
   final bool isOnline;
   final int paletteIndex;
+  final String? peerAvatarUrl;
 
   Map<String, dynamic> toMap() => {
         'chat_id': chatId,
@@ -30,6 +32,7 @@ class ChatPreview {
         'updated_at': updatedAt.millisecondsSinceEpoch,
         'unread_count': unreadCount,
         'palette_index': paletteIndex,
+        'peer_avatar_url': peerAvatarUrl,
       };
 
   factory ChatPreview.fromMap(Map<String, dynamic> m) => ChatPreview(
@@ -43,5 +46,6 @@ class ChatPreview {
         ),
         unreadCount: (m['unread_count'] as num?)?.toInt() ?? 0,
         paletteIndex: (m['palette_index'] as num?)?.toInt() ?? 0,
+        peerAvatarUrl: m['peer_avatar_url'] as String?,
       );
 }

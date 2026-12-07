@@ -44,7 +44,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _pick(ImageSource source) async {
-    final file = await _picker.pickImage(source: source, imageQuality: 75);
+    final file = await _picker.pickImage(
+      source: source,
+      maxWidth: 256,
+      maxHeight: 256,
+      imageQuality: 65,
+    );
     if (file != null && mounted) {
       setState(() => _photoPath = file.path);
     }
