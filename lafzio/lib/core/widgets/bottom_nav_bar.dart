@@ -8,10 +8,12 @@ class LafzioBottomNavBar extends StatelessWidget {
     super.key,
     required this.currentIndex,
     required this.onTap,
+    this.chatsBadgeCount = 0,
   });
 
   final int currentIndex;
   final ValueChanged<int> onTap;
+  final int chatsBadgeCount;
 
   static const _items = [
     (label: 'Chats', icon: Icons.chat_bubble_outline_rounded),
@@ -46,23 +48,53 @@ class LafzioBottomNavBar extends StatelessWidget {
                   borderRadius: BorderRadius.circular(28),
                   color: active ? c.navActiveBg : Colors.transparent,
                 ),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  alignment: Alignment.center,
                   children: [
-                    Icon(
-                      item.icon,
-                      size: 22,
-                      color: active ? c.accent : c.sec,
+                    Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          item.icon,
+                          size: 22,
+                          color: active ? c.accent : c.sec,
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          item.label,
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                            color: active ? c.accent : c.sec,
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 3),
-                    Text(
-                      item.label,
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600,
-                        color: active ? c.accent : c.sec,
+                    if (i == 0 && chatsBadgeCount > 0)
+                      Positioned(
+                        top: 2,
+                        right: 10,
+                        child: Container(
+                          constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+                          padding: const EdgeInsets.symmetric(horizontal: 5),
+                          decoration: BoxDecoration(
+                            color: c.accent,
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(color: c.bg, width: 2),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            chatsBadgeCount > 99 ? '99+' : '$chatsBadgeCount',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: c.onAccent,
+                              height: 1.1,
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
                   ],
                 ),
               ),

@@ -5,20 +5,29 @@ class LafziMascot extends StatelessWidget {
   const LafziMascot({
     super.key,
     this.size = 158,
+    this.closeEyes = false,
   });
 
   final double size;
+  final bool closeEyes;
 
   @override
   Widget build(BuildContext context) {
-    return CustomPaint(
-      size: Size.square(size),
-      painter: _LafziMascotPainter(),
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(end: closeEyes ? 0.08 : 1.0),
+      duration: const Duration(milliseconds: 180),
+      builder: (context, eyeScaleY, _) => CustomPaint(
+        size: Size.square(size),
+        painter: _LafziMascotPainter(eyeScaleY: eyeScaleY),
+      ),
     );
   }
 }
 
 class _LafziMascotPainter extends CustomPainter {
+  const _LafziMascotPainter({this.eyeScaleY = 1.0});
+
+  final double eyeScaleY;
   @override
   void paint(Canvas canvas, Size size) {
     final s = size.width / 100.0;
@@ -59,10 +68,14 @@ class _LafziMascotPainter extends CustomPainter {
     );
     canvas.restore();
 
-    // Eyes
+    // Eyes (animated scaleY around y=42 for shy/blink effect)
     final whitePaint = Paint()..color = Colors.white;
     final pupilPaint = Paint()..color = const Color(0xFF0A2A6B);
 
+    canvas.save();
+    canvas.translate(0, 42);
+    canvas.scale(1, eyeScaleY);
+    canvas.translate(0, -42);
     for (final cx in [38.0, 64.0]) {
       canvas.drawOval(
         Rect.fromCenter(center: Offset(cx, 42), width: 19, height: 22),
@@ -74,6 +87,7 @@ class _LafziMascotPainter extends CustomPainter {
       );
       canvas.drawCircle(Offset(cx + 3.8, 37.6), 1.7, whitePaint);
     }
+    canvas.restore();
 
     // Smile
     final smilePath = Path()
@@ -152,5 +166,6 @@ class _LafziMascotPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  bool shouldRepaint(covariant _LafziMascotPainter oldDelegate) =>
+      oldDelegate.eyeScaleY != eyeScaleY;
 }
