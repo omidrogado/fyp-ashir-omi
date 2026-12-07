@@ -8,6 +8,7 @@ class ChatMessage {
     required this.text,
     required this.createdAt,
     this.status = MessageStatus.sent,
+    this.readAt,
   });
 
   final String id;
@@ -16,6 +17,7 @@ class ChatMessage {
   final String text;
   final DateTime createdAt;
   final MessageStatus status;
+  final DateTime? readAt;
 
   Map<String, dynamic> toMap() => {
         'id': id,
@@ -24,6 +26,7 @@ class ChatMessage {
         'text': text,
         'created_at': createdAt.millisecondsSinceEpoch,
         'status': status.name,
+        'read_at': readAt?.millisecondsSinceEpoch,
       };
 
   factory ChatMessage.fromMap(Map<String, dynamic> m) => ChatMessage(
@@ -38,5 +41,10 @@ class ChatMessage {
           (s) => s.name == m['status'],
           orElse: () => MessageStatus.sent,
         ),
+        readAt: m['read_at'] == null
+            ? null
+            : DateTime.fromMillisecondsSinceEpoch(
+                (m['read_at'] as num).toInt(),
+              ),
       );
 }

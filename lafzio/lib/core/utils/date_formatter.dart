@@ -3,21 +3,22 @@ class DateFormatter {
   DateFormatter._();
 
   static String chatTime(DateTime dt) {
+    final local = dt.toLocal();
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final date = DateTime(dt.year, dt.month, dt.day);
+    final date = DateTime(local.year, local.month, local.day);
     final diff = today.difference(date).inDays;
 
     if (diff == 0) {
-      final hour12 = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
-      final min = dt.minute.toString().padLeft(2, '0');
-      final ampm = dt.hour >= 12 ? 'pm' : 'am';
+      final hour12 = local.hour % 12 == 0 ? 12 : local.hour % 12;
+      final min = local.minute.toString().padLeft(2, '0');
+      final ampm = local.hour >= 12 ? 'pm' : 'am';
       return '$hour12:$min $ampm';
     }
     if (diff == 1) return 'Yesterday';
     const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    if (diff < 7) return weekdays[dt.weekday - 1];
-    return '${dt.day}/${dt.month}/${dt.year}';
+    if (diff < 7) return weekdays[local.weekday - 1];
+    return '${local.day}/${local.month}/${local.year}';
   }
 
   static String duration(Duration d) {

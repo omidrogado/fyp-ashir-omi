@@ -13,6 +13,24 @@ class ConversationRepository {
   Future<List<ChatMessage>> loadCachedMessages(String chatId) =>
       _db.getMessages(chatId);
 
+  ChatMessage _fromRemote(Map<String, dynamic> m) {
+    final readAtRaw = m['read_at'] as String?;
+    return ChatMessage(
+      id: m['id'] as String,
+      chatId: m['chat_id'] as String,
+      senderId: m['sender_id'] as String,
+      text: m['text'] as String? ?? '',
+      createdAt:
+          (DateTime.tryParse(m['created_at'] as String? ?? '') ?? DateTime.now())
+              .toLocal(),
+      status: MessageStatus.values.firstWhere(
+        (s) => s.name == m['status'],
+        orElse: () => MessageStatus.sent,
+      ),
+      readAt: readAtRaw == null ? null : DateTime.tryParse(readAtRaw)?.toLocal(),
+    );
+  }
+
   Future<List<ChatMessage>> syncRemoteMessages(String chatId) async {
     if (!SupabaseService.isReady) return _db.getMessages(chatId);
 
@@ -23,19 +41,7 @@ class ConversationRepository {
         .order('created_at', ascending: true);
 
     for (final row in rows as List<dynamic>) {
-      final m = row as Map<String, dynamic>;
-      final msg = ChatMessage(
-        id: m['id'] as String,
-        chatId: m['chat_id'] as String,
-        senderId: m['sender_id'] as String,
-        text: m['text'] as String? ?? '',
-        createdAt: DateTime.tryParse(m['created_at'] as String? ?? '') ??
-            DateTime.now(),
-        status: MessageStatus.values.firstWhere(
-          (s) => s.name == m['status'],
-          orElse: () => MessageStatus.delivered,
-        ),
-      );
+      final msg = _fromRemote(row as Map<String, dynamic>);
       await _db.upsertMessage(msg);
     }
     return _db.getMessages(chatId);
@@ -54,18 +60,7 @@ class ConversationRepository {
         .order('created_at')
         .listen((rows) async {
           for (final m in rows) {
-            final msg = ChatMessage(
-              id: m['id'] as String,
-              chatId: m['chat_id'] as String,
-              senderId: m['sender_id'] as String,
-              text: m['text'] as String? ?? '',
-              createdAt: DateTime.tryParse(m['created_at'] as String? ?? '') ??
-                  DateTime.now(),
-              status: MessageStatus.values.firstWhere(
-                (s) => s.name == m['status'],
-                orElse: () => MessageStatus.delivered,
-              ),
-            );
+            final msg = _fromRemote(m);
             await _db.upsertMessage(msg);
             onMessage(msg);
           }
@@ -121,7 +116,21 @@ class ConversationRepository {
     return msg;
   }
 
-  /// Marks incoming messages as read when conversation is open.
+  /// Marks a newly received message as delivered when recipient's app is online.
+  Future<void> markDelivered(String messageId) async {
+    if (!SupabaseService.isReady) return;
+    try {
+      await SupabaseService.client
+          .from('messages')
+          .update({'status': 'delivered'})
+          .eq('id', messageId)
+          .eq('status', 'sent');
+    } on PostgrestException {
+      // Non-fatal if offline
+    }
+  }
+
+  /// Marks incoming messages as read with timestamp when conversation is open.
   Future<void> markIncomingRead({
     required String chatId,
     required String myUserId,
@@ -130,7 +139,10 @@ class ConversationRepository {
     try {
       await SupabaseService.client
           .from('messages')
-          .update({'status': 'read'})
+          .update({
+            'status': 'read',
+            'read_at': DateTime.now().toUtc().toIso8601String(),
+          })
           .eq('chat_id', chatId)
           .neq('sender_id', myUserId)
           .neq('status', 'read');
