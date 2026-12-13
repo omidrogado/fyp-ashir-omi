@@ -355,7 +355,7 @@ class _SignInField extends StatelessWidget {
     final c = context.colors;
     return AnimatedContainer(
       duration: const Duration(milliseconds: 180),
-      height: 66,
+      constraints: const BoxConstraints(minHeight: 66),
       padding: EdgeInsets.fromLTRB(18, 8, trailing != null ? 6 : 16, 8),
       decoration: BoxDecoration(
         color: c.card,
