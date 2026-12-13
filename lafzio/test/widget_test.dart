@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,17 +7,22 @@ import 'package:lafzio/core/constants/app_constants.dart';
 import 'package:lafzio/core/services/display_settings.dart';
 import 'package:lafzio/core/services/local_db_service.dart';
 import 'package:lafzio/core/services/permission_service.dart';
+import 'package:lafzio/core/services/push_service.dart';
 import 'package:lafzio/core/theme/app_theme.dart';
 import 'package:lafzio/core/widgets/app_avatar.dart';
 import 'package:lafzio/core/widgets/bottom_nav_bar.dart';
 import 'package:lafzio/features/auth/auth_controller.dart';
 import 'package:lafzio/features/auth/auth_repository.dart';
+import 'package:lafzio/features/call/screens/incoming_call_screen.dart';
 import 'package:lafzio/features/chats/chats_repository.dart';
 import 'package:lafzio/features/chats/models/chat_preview.dart';
 import 'package:lafzio/features/chats/screens/chats_screen.dart';
 import 'package:lafzio/features/chats/widgets/story_avatar.dart';
 import 'package:lafzio/features/danger_alerts/danger_alert_service.dart';
+import 'package:lafzio/features/danger_alerts/danger_lock_alert_screen.dart';
+import 'package:lafzio/features/danger_alerts/pcm_danger_detector.dart';
 import 'package:lafzio/features/onboarding/screens/login_screen.dart';
+import 'package:lafzio/features/onboarding/screens/permissions_screen.dart';
 import 'package:lafzio/features/profile/screens/edit_profile_screen.dart';
 import 'package:lafzio/features/profile/screens/me_screen.dart';
 import 'package:lafzio/features/profile/screens/sound_alerts_screen.dart';
@@ -299,6 +305,180 @@ void main() {
     expect(find.byType(Image), findsOneWidget);
     danger.dispose();
   });
+
+  test('PushService handles missing Firebase config gracefully in test environment', () async {
+    await PushService.instance.init();
+    expect(PushService.instance.isReady, isFalse);
+    expect(await PushService.instance.consumePendingCallAction(), isNull);
+    final parsed = CallPushAction.fromMap({
+      'action': 'answer',
+      'call_id': 'call_1',
+      'caller_id': 'u_1',
+      'caller_name': 'Mom',
+    });
+    expect(parsed.action, 'answer');
+    expect(parsed.callId, 'call_1');
+    expect(parsed.callerName, 'Mom');
+    await PushService.instance.sendPush(recipientId: 'peer_1', type: 'message');
+  });
+
+  testWidgets('IncomingCallScreen displays caller profile avatar image', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: IncomingCallScreen(
+          callerName: 'Mom',
+          callerAvatarUrl:
+              'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+          onAccept: () {},
+          onDecline: () {},
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Mom'), findsOneWidget);
+    expect(find.byType(Image), findsOneWidget);
+  });
+
+  testWidgets('PermissionsScreen displays lock-screen calls and background rows', (tester) async {
+    final auth = AuthController(_FakeAuthRepository());
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: PermissionsScreen(
+          auth: auth,
+          isOnboarding: false,
+          onComplete: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Allow a few things'), findsOneWidget);
+    expect(find.text('Camera'), findsOneWidget);
+    expect(find.text('Microphone'), findsOneWidget);
+    expect(find.text('Notifications'), findsOneWidget);
+    expect(find.text('Lock-screen calls'), findsOneWidget);
+    expect(find.text('Unrestricted background'), findsOneWidget);
+    expect(find.text('Open App Settings'), findsOneWidget);
+    expect(find.text('Skip for now'), findsOneWidget);
+  });
+
+  testWidgets('LafzioApp routes to PermissionsScreen right after login', (tester) async {
+    expect(await PermissionService.areAllCorePermissionsGranted(), isFalse);
+    final auth = AuthController(_FakeAuthRepository());
+    final danger = DangerAlertService(
+      classifier: FakeDangerClassifier(),
+      onNotify: ({required title, required body}) async {},
+    );
+
+    await tester.pumpWidget(
+      LafzioApp(
+        auth: auth,
+        dangerService: danger,
+        skipSplash: true,
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('I already have an account'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    await tester.enterText(find.byType(TextField).at(0), '3001234567');
+    await tester.enterText(find.byType(TextField).at(1), 'secret123');
+    await tester.ensureVisible(find.text('Sign in'));
+    await tester.tap(find.text('Sign in'));
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 250));
+    }
+
+    expect(auth.isLoggedIn, isTrue, reason: 'auth error: ${auth.error}');
+    expect(find.text('Welcome back'), findsNothing);
+    expect(find.text('Allow a few things'), findsOneWidget);
+    expect(find.text('Lock-screen calls'), findsOneWidget);
+    expect(find.text('Skip for now'), findsOneWidget);
+    danger.dispose();
+  });
+
+  test('PcmDangerDetector processes PCM16 window and respects cooldown', () async {
+    final detected = <DangerDetection>[];
+    final fake = FakeDangerClassifier()..queueFakeHazard(DangerType.fireAlarm);
+    final detector = PcmDangerDetector(
+      classifier: fake,
+      onDetected: detected.add,
+    );
+    await detector.initialize();
+
+    final pcm = ByteData(PcmDangerDetector.windowSize * 2);
+    for (int i = 0; i < PcmDangerDetector.windowSize; i++) {
+      pcm.setInt16(i * 2, i.isEven ? 20000 : -20000, Endian.little);
+    }
+    detector.processPcm16(pcm.buffer.asUint8List());
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(detector.currentAudioLevel, greaterThan(0.5));
+    expect(detected.length, 1);
+    expect(detected.first.type, DangerType.fireAlarm);
+
+    // Same hazard within 4s cooldown should be suppressed
+    fake.queueFakeHazard(DangerType.fireAlarm);
+    detector.processPcm16(
+      pcm.buffer.asUint8List(0, PcmDangerDetector.hopSize * 2),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(detected.length, 1);
+  });
+
+  testWidgets('DangerLockAlertScreen displays hazard details and dismisses', (tester) async {
+    bool dismissed = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DangerLockAlertScreen(
+          detection: DangerDetection(
+            type: DangerType.siren,
+            rawLabel: 'Police Siren',
+            confidence: 0.91,
+            timestamp: DateTime(2026, 1, 1, 12, 0),
+          ),
+          onDismiss: () => dismissed = true,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('SIREN DETECTED'), findsOneWidget);
+    expect(find.text('Police Siren · Strong match'), findsOneWidget);
+    expect(find.textContaining('Check your surroundings.'), findsOneWidget);
+    expect(
+      DangerDetection(
+        type: DangerType.carHorn,
+        rawLabel: 'Vehicle Horn',
+        confidence: 0.42,
+        timestamp: DateTime(2026, 1, 1, 12, 0),
+      ).matchStrengthLabel,
+      'Possible match',
+    );
+    await tester.tap(find.text('Dismiss Alert'));
+    await tester.pump();
+    expect(dismissed, isTrue);
+  });
+}
+
+class _FakeAuthRepository extends AuthRepository {
+  @override
+  Future<UserProfile> login({
+    required String phone,
+    required String password,
+  }) async {
+    return UserProfile(
+      id: 'u_test',
+      name: 'Ashir',
+      username: 'ashir',
+      phone: phone,
+      role: UserRole.hearing,
+    );
+  }
 }
 
 class _DeniedPermissionService extends PermissionService {
