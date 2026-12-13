@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:math';
+import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:record/record.dart';
@@ -7,37 +7,33 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/services/notification_service.dart';
 import '../../core/services/permission_service.dart';
 import '../../ml/danger_sound_classifier.dart';
+import 'pcm_danger_detector.dart';
 
-/// Coordinates on-device YAMNet danger-sound monitoring, instant Android
-/// notifications, haptic alerts, and call-time mandatory protection.
+/// Coordinates on-device YAMNet danger-sound monitoring, persistent Android
+/// background foreground-service listening, lock-screen alerts, and haptic cues.
 class DangerAlertService extends ChangeNotifier {
   static const _kBgEnabled = 'danger_bg_enabled';
-  static const int _windowSize = YamnetDangerClassifier.requiredSampleCount;
-  static const int _hopSize = 7800;
-  static const Duration _cooldownDuration = Duration(seconds: 4);
   static const Duration _autoDismissDuration = Duration(seconds: 6);
+  static const MethodChannel _dangerChannel = MethodChannel('com.lafzio.danger');
 
   final DangerClassifier _classifier;
   final PermissionService _permissionService;
   AudioRecorder? _recorder;
   final Future<void> Function({required String title, required String body})
       _onNotify;
+  late final PcmDangerDetector _detector;
 
-  final List<double> _sampleBuffer = [];
   final List<DangerDetection> _history = [];
-  final Map<DangerType, DateTime> _lastTriggerByType = {};
-
   StreamSubscription<Uint8List>? _audioSub;
   Timer? _autoDismissTimer;
 
   bool _isMonitoring = false;
   bool _inCallMode = false;
   bool _backgroundEnabled = false;
-  bool _isInferencing = false;
-  int _samplesSinceLastRun = 0;
-  double _currentAudioLevel = 0.0;
+  bool _hasPendingAlertLaunch = false;
   String? _errorMessage;
   DangerDetection? _activeAlert;
+  DangerDetection? _lockScreenAlert;
 
   DangerAlertService({
     DangerClassifier? classifier,
@@ -45,22 +41,148 @@ class DangerAlertService extends ChangeNotifier {
     Future<void> Function({required String title, required String body})? onNotify,
   })  : _classifier = classifier ?? YamnetDangerClassifier(),
         _permissionService = permissionService ?? PermissionService(),
-        _onNotify = onNotify ?? NotificationService.instance.showDangerAlert;
+        _onNotify = onNotify ?? NotificationService.instance.showDangerAlert {
+    _detector = PcmDangerDetector(
+      classifier: _classifier,
+      onDetected: (d) => _handleDetection(d, bypassCooldown: true),
+      onError: (e) {
+        _errorMessage = e.toString();
+        notifyListeners();
+      },
+      onLevelChanged: notifyListeners,
+    );
+  }
+
+  static bool get _isAndroid => !kIsWeb && Platform.isAndroid;
 
   bool get isMonitoring => _isMonitoring;
   bool get inCallMode => _inCallMode;
   bool get backgroundEnabled => _backgroundEnabled;
-  double get currentAudioLevel => _currentAudioLevel;
+  bool get hasPendingAlertLaunch => _hasPendingAlertLaunch;
+  double get currentAudioLevel => _detector.currentAudioLevel;
   String? get errorMessage => _errorMessage;
   DangerDetection? get activeAlert => _activeAlert;
+  DangerDetection? get lockScreenAlert => _lockScreenAlert;
   List<DangerDetection> get history => List.unmodifiable(_history);
 
   Future<void> init() async {
+    _setupNativeChannel();
     final prefs = await SharedPreferences.getInstance();
     _backgroundEnabled = prefs.getBool(_kBgEnabled) ?? false;
-    if (_backgroundEnabled && await _permissionService.hasMicrophonePermission()) {
-      await startMonitoring(inCall: false);
+
+    if (_isAndroid) {
+      await _checkPendingDangerAlert();
+      await syncWithNative();
     }
+
+    if (_backgroundEnabled && await _permissionService.hasMicrophonePermission()) {
+      await _startBackgroundOrUiMonitor();
+    }
+  }
+
+  void _setupNativeChannel() {
+    if (!_isAndroid) return;
+    _dangerChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onDangerEvent' && call.arguments is Map) {
+        final detection = _parseDetection(
+          Map<Object?, Object?>.from(call.arguments as Map),
+        );
+        final fromLockOrBg =
+            (call.arguments as Map)['from_lock_or_bg'] == true;
+        _recordNativeDetection(detection, fullScreen: fromLockOrBg);
+      } else if (call.method == 'onBackgroundStateChanged') {
+        final enabled = call.arguments == true;
+        _backgroundEnabled = enabled;
+        if (!enabled && !_inCallMode) {
+          _isMonitoring = false;
+        }
+        notifyListeners();
+      }
+    });
+  }
+
+  Future<void> _checkPendingDangerAlert() async {
+    try {
+      _hasPendingAlertLaunch =
+          await _dangerChannel.invokeMethod<bool>('hasPendingDangerAlert') ??
+              false;
+      if (_hasPendingAlertLaunch) {
+        final raw = await _dangerChannel
+            .invokeMapMethod<Object?, Object?>('getPendingDangerAlert');
+        if (raw != null) {
+          _lockScreenAlert = _parseDetection(raw);
+          _insertHistory(_lockScreenAlert!);
+          notifyListeners();
+        }
+      }
+    } on MissingPluginException {
+      _hasPendingAlertLaunch = false;
+    } catch (_) {}
+  }
+
+  /// Syncs persisted alerts and background toggle state when returning to app.
+  Future<void> syncWithNative() async {
+    if (!_isAndroid) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      _backgroundEnabled = prefs.getBool(_kBgEnabled) ?? _backgroundEnabled;
+
+      final running = await _dangerChannel
+              .invokeMethod<bool>('isBackgroundMonitorRunning') ??
+          false;
+      if (_backgroundEnabled && running) {
+        _isMonitoring = true;
+      } else if (!_backgroundEnabled && !_inCallMode) {
+        _isMonitoring = false;
+      }
+
+      final rawList =
+          await _dangerChannel.invokeListMethod<Object?>('getDangerHistory');
+      if (rawList != null) {
+        for (final item in rawList.reversed) {
+          if (item is Map) {
+            _insertHistory(_parseDetection(Map<Object?, Object?>.from(item)));
+          }
+        }
+      }
+      notifyListeners();
+    } on MissingPluginException {
+      // Ignored in tests
+    } catch (_) {}
+  }
+
+  Future<bool> _startBackgroundOrUiMonitor() async {
+    if (_isAndroid) {
+      await _stopUiRecorderOnly();
+      try {
+        final started = await _dangerChannel
+                .invokeMethod<bool>('startBackgroundMonitor') ??
+            false;
+        _isMonitoring = started;
+        if (!started) {
+          _errorMessage = 'Could not start background sound monitoring.';
+        }
+        notifyListeners();
+        return started;
+      } on MissingPluginException {
+        return startMonitoring(inCall: false);
+      } catch (e) {
+        _errorMessage = e.toString();
+        notifyListeners();
+        return false;
+      }
+    }
+    return startMonitoring(inCall: false);
+  }
+
+  Future<void> _stopNativeBackgroundMonitor() async {
+    if (!_isAndroid) return;
+    try {
+      await _dangerChannel.invokeMethod<void>('stopBackgroundMonitor');
+    } on MissingPluginException {
+      // Ignored in tests
+    } catch (_) {}
   }
 
   Future<bool> startMonitoring({bool inCall = false}) async {
@@ -76,13 +198,20 @@ class DangerAlertService extends ChangeNotifier {
       return false;
     }
 
+    // If native foreground service is already running for 24/7 mode, avoid
+    // opening a competing AudioRecorder in the UI isolate.
+    if (_isAndroid && _backgroundEnabled && _isMonitoring) {
+      notifyListeners();
+      return true;
+    }
+
     if (_isMonitoring) {
       notifyListeners();
       return true;
     }
 
     try {
-      await _classifier.initialize();
+      await _detector.initialize();
       _recorder ??= AudioRecorder();
       final stream = await _recorder!.startStream(
         const RecordConfig(
@@ -92,12 +221,11 @@ class DangerAlertService extends ChangeNotifier {
         ),
       );
 
-      _sampleBuffer.clear();
-      _samplesSinceLastRun = 0;
+      _detector.reset();
       _isMonitoring = true;
 
       _audioSub = stream.listen(
-        _onPcmBytes,
+        processExternalPcm16,
         onError: (Object error) {
           _errorMessage = error.toString();
           stopMonitoring(force: true);
@@ -114,25 +242,34 @@ class DangerAlertService extends ChangeNotifier {
     }
   }
 
-  Future<void> stopMonitoring({bool force = false}) async {
-    if (!force && _inCallMode) {
-      return;
-    }
+  Future<void> _stopUiRecorderOnly() async {
     await _audioSub?.cancel();
     _audioSub = null;
     final recorder = _recorder;
     if (recorder != null && await recorder.isRecording()) {
       await recorder.stop();
     }
-    _isMonitoring = false;
-    _currentAudioLevel = 0.0;
-    _sampleBuffer.clear();
+    _detector.reset();
+  }
+
+  Future<void> stopMonitoring({bool force = false}) async {
+    if (!force && _inCallMode) {
+      return;
+    }
+    await _stopUiRecorderOnly();
+    if (!(_isAndroid && _backgroundEnabled)) {
+      _isMonitoring = false;
+    }
     notifyListeners();
   }
 
   Future<void> setCallMode(bool active) async {
     _inCallMode = active;
     if (active) {
+      if (_isAndroid && _backgroundEnabled && _isMonitoring) {
+        notifyListeners();
+        return;
+      }
       await startMonitoring(inCall: true);
     } else if (!_backgroundEnabled) {
       await stopMonitoring(force: true);
@@ -143,64 +280,30 @@ class DangerAlertService extends ChangeNotifier {
 
   Future<void> setBackgroundEnabled(bool enabled) async {
     _backgroundEnabled = enabled;
+    _errorMessage = null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kBgEnabled, enabled);
     if (enabled) {
-      await startMonitoring(inCall: false);
-    } else if (!_inCallMode) {
-      await stopMonitoring(force: true);
+      final granted = await _permissionService.requestMicrophonePermission();
+      if (!granted) {
+        _errorMessage = 'Microphone permission denied.';
+        notifyListeners();
+        return;
+      }
+      await _startBackgroundOrUiMonitor();
     } else {
-      notifyListeners();
+      await _stopNativeBackgroundMonitor();
+      if (!_inCallMode) {
+        _isMonitoring = false;
+        await stopMonitoring(force: true);
+      } else {
+        notifyListeners();
+      }
     }
-  }
-
-  void _onPcmBytes(Uint8List bytes) {
-    processExternalPcm16(bytes);
   }
 
   void processExternalPcm16(Uint8List bytes) {
-    final byteData = ByteData.sublistView(bytes);
-    final int sampleCount = bytes.lengthInBytes ~/ 2;
-    if (sampleCount == 0) return;
-
-    double sumSquares = 0.0;
-    for (int i = 0; i < sampleCount; i++) {
-      final int int16Sample = byteData.getInt16(i * 2, Endian.little);
-      final double normalized = int16Sample / 32768.0;
-      _sampleBuffer.add(normalized);
-      sumSquares += normalized * normalized;
-    }
-
-    _currentAudioLevel = sqrt(sumSquares / sampleCount).clamp(0.0, 1.0);
-    _samplesSinceLastRun += sampleCount;
-
-    if (_sampleBuffer.length > _windowSize) {
-      _sampleBuffer.removeRange(0, _sampleBuffer.length - _windowSize);
-    }
-
-    notifyListeners();
-
-    if (_sampleBuffer.length == _windowSize &&
-        _samplesSinceLastRun >= _hopSize &&
-        !_isInferencing) {
-      _samplesSinceLastRun = 0;
-      _runInference(Float32List.fromList(_sampleBuffer));
-    }
-  }
-
-  Future<void> _runInference(Float32List window) async {
-    _isInferencing = true;
-    try {
-      final detection = await _classifier.classify(window);
-      if (detection != null) {
-        _handleDetection(detection);
-      }
-    } catch (e) {
-      _errorMessage = e.toString();
-      notifyListeners();
-    } finally {
-      _isInferencing = false;
-    }
+    _detector.processPcm16(bytes);
   }
 
   void simulateHazard(DangerType type) {
@@ -215,40 +318,99 @@ class DangerAlertService extends ChangeNotifier {
     );
   }
 
+  void _recordNativeDetection(
+    DangerDetection detection, {
+    required bool fullScreen,
+  }) {
+    _insertHistory(detection);
+    if (fullScreen) {
+      _lockScreenAlert = detection;
+    } else {
+      _activeAlert = detection;
+      HapticFeedback.heavyImpact();
+      _autoDismissTimer?.cancel();
+      _autoDismissTimer = Timer(_autoDismissDuration, dismissAlert);
+    }
+    notifyListeners();
+  }
+
   void _handleDetection(
     DangerDetection detection, {
     bool bypassCooldown = false,
   }) {
-    final now = DateTime.now();
-    final last = _lastTriggerByType[detection.type];
-    if (!bypassCooldown &&
-        last != null &&
-        now.difference(last) < _cooldownDuration) {
+    if (!bypassCooldown && !_detector.shouldEmit(detection.type)) {
       return;
     }
 
-    _lastTriggerByType[detection.type] = now;
+    _insertHistory(detection);
     _activeAlert = detection;
-    _history.insert(0, detection);
-    if (_history.length > 25) {
-      _history.removeLast();
-    }
 
     HapticFeedback.heavyImpact();
     _onNotify(
       title: 'Danger Sound: ${detection.type.title}',
       body:
-          '${detection.rawLabel} (${(detection.confidence * 100).round()}%) · ${detection.type.subtitle}',
+          '${detection.rawLabel} · ${detection.matchStrengthLabel} · ${detection.type.subtitle}. Check your surroundings.',
     );
+    if (_isAndroid) {
+      _dangerChannel.invokeMethod<void>('appendDangerHistory', {
+        'type': detection.type.name,
+        'raw_label': detection.rawLabel,
+        'confidence': detection.confidence,
+        'timestamp_ms': detection.timestamp.millisecondsSinceEpoch,
+      }).catchError((_) {});
+    }
 
     _autoDismissTimer?.cancel();
     _autoDismissTimer = Timer(_autoDismissDuration, dismissAlert);
     notifyListeners();
   }
 
+  void _insertHistory(DangerDetection detection) {
+    final duplicate = _history.any(
+      (e) =>
+          e.type == detection.type &&
+          e.timestamp.millisecondsSinceEpoch ==
+              detection.timestamp.millisecondsSinceEpoch,
+    );
+    if (duplicate) return;
+    _history.insert(0, detection);
+    _history.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+    if (_history.length > 25) {
+      _history.removeRange(25, _history.length);
+    }
+  }
+
+  DangerDetection _parseDetection(Map<Object?, Object?> raw) {
+    final typeName = raw['type']?.toString() ?? 'siren';
+    final type = DangerType.values.firstWhere(
+      (e) => e.name == typeName,
+      orElse: () => DangerType.siren,
+    );
+    final label = raw['raw_label']?.toString() ?? type.title;
+    final conf = (raw['confidence'] as num?)?.toDouble() ?? 0.9;
+    final tsMs = (raw['timestamp_ms'] as num?)?.toInt() ??
+        DateTime.now().millisecondsSinceEpoch;
+    return DangerDetection(
+      type: type,
+      rawLabel: label,
+      confidence: conf,
+      timestamp: DateTime.fromMillisecondsSinceEpoch(tsMs),
+    );
+  }
+
   void dismissAlert() {
     _autoDismissTimer?.cancel();
     _activeAlert = null;
+    notifyListeners();
+  }
+
+  void dismissLockScreenAlert() {
+    _hasPendingAlertLaunch = false;
+    _lockScreenAlert = null;
+    if (_isAndroid) {
+      _dangerChannel
+          .invokeMethod<void>('setDangerLockMode', {'active': false}).catchError((_) {});
+    }
     notifyListeners();
   }
 
