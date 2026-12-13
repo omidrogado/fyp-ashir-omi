@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../../core/services/push_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/app_avatar.dart';
 
@@ -10,9 +12,15 @@ class IncomingCallScreen extends StatefulWidget {
     required this.callerName,
     required this.onAccept,
     required this.onDecline,
+    this.callerAvatarUrl,
+    this.paletteIndex = 0,
+    this.resolveAvatar,
   });
 
   final String callerName;
+  final String? callerAvatarUrl;
+  final int paletteIndex;
+  final Future<String?> Function()? resolveAvatar;
   final VoidCallback onAccept;
   final VoidCallback onDecline;
 
@@ -23,20 +31,32 @@ class IncomingCallScreen extends StatefulWidget {
 class _IncomingCallScreenState extends State<IncomingCallScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _pulse;
+  late String? _avatarUrl = widget.callerAvatarUrl;
 
   @override
   void initState() {
     super.initState();
+    unawaited(PushService.instance.setCallScreenActive(true));
     _pulse = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1200),
     )..repeat(reverse: true);
     HapticFeedback.heavyImpact();
+    if (_avatarUrl == null && widget.resolveAvatar != null) {
+      unawaited(
+        widget.resolveAvatar!().then((url) {
+          if (mounted && url != null && url.isNotEmpty) {
+            setState(() => _avatarUrl = url);
+          }
+        }),
+      );
+    }
   }
 
   @override
   void dispose() {
     _pulse.dispose();
+    unawaited(PushService.instance.setCallScreenActive(false));
     super.dispose();
   }
 
@@ -77,7 +97,12 @@ class _IncomingCallScreenState extends State<IncomingCallScreen>
                       shape: BoxShape.circle,
                       color: c.accentSoft,
                     ),
-                    child: AppAvatar(name: widget.callerName, size: 112),
+                    child: AppAvatar(
+                      name: widget.callerName,
+                      size: 112,
+                      paletteIndex: widget.paletteIndex,
+                      avatarUrl: _avatarUrl,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 20),

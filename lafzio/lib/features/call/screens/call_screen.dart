@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import '../../../core/services/push_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/utils/date_formatter.dart';
 import '../../../core/widgets/app_avatar.dart';
@@ -33,6 +34,7 @@ class _CallScreenState extends State<CallScreen> {
   @override
   void initState() {
     super.initState();
+    unawaited(PushService.instance.setCallScreenActive(true));
     widget.dangerService.setCallMode(true);
     widget.callService.addListener(_onCallChanged);
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -56,6 +58,7 @@ class _CallScreenState extends State<CallScreen> {
     _timer?.cancel();
     widget.callService.removeListener(_onCallChanged);
     widget.dangerService.setCallMode(false);
+    unawaited(PushService.instance.setCallScreenActive(false));
     super.dispose();
   }
 
@@ -114,6 +117,8 @@ class _CallScreenState extends State<CallScreen> {
                       AppAvatar(
                         name: svc.peerName ?? 'User',
                         size: 112,
+                        paletteIndex: (svc.peerId ?? '').hashCode.abs(),
+                        avatarUrl: svc.peerAvatarUrl,
                       ),
                       const SizedBox(height: 16),
                       Text(

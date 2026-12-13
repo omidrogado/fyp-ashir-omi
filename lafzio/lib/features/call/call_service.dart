@@ -4,6 +4,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/services/local_db_service.dart';
 import '../../core/services/notification_service.dart';
+import '../../core/services/push_service.dart';
 import '../../core/services/sound_service.dart';
 import '../../core/services/supabase_service.dart';
 import 'models/call_record.dart';
@@ -15,11 +16,13 @@ class IncomingCallInvite {
     required this.callId,
     required this.callerId,
     required this.callerName,
+    this.callerAvatarUrl,
   });
 
   final String callId;
   final String callerId;
   final String callerName;
+  final String? callerAvatarUrl;
 }
 
 /// Manages 1-to-1 WebRTC video calls with Supabase signaling (SRDS LFR-015).
@@ -47,6 +50,7 @@ class CallService extends ChangeNotifier {
   String? _ringingCallId;
   String? _peerId;
   String? _peerName;
+  String? _peerAvatarUrl;
   CallDirection _direction = CallDirection.outgoing;
   String? _error;
   Timer? _iceTimeoutTimer;
@@ -64,8 +68,30 @@ class CallService extends ChangeNotifier {
   bool get isMuted => _muted;
   bool get isCameraEnabled => _cameraEnabled;
   bool get hasRemoteVideo => _hasRemoteVideo;
+  String? get peerId => _peerId;
   String? get peerName => _peerName;
+  String? get peerAvatarUrl => _peerAvatarUrl;
   String? get error => _error;
+
+  Future<String?> resolvePeerAvatarUrl(String peerId) async {
+    if (peerId.isEmpty) return null;
+    try {
+      final cached = await _db.getPeerAvatarUrl(peerId);
+      if (cached != null && cached.isNotEmpty) return cached;
+    } catch (_) {}
+    if (!SupabaseService.isReady) return null;
+    try {
+      final row = await SupabaseService.client
+          .from('profiles')
+          .select('avatar_url')
+          .eq('id', peerId)
+          .maybeSingle();
+      final url = row?['avatar_url'] as String?;
+      return (url == null || url.isEmpty) ? null : url;
+    } catch (_) {
+      return null;
+    }
+  }
 
   Future<void> initRenderers() async {
     if (_renderersReady) return;
@@ -84,7 +110,7 @@ class CallService extends ChangeNotifier {
         .from('calls')
         .stream(primaryKey: ['id'])
         .eq('callee_id', myUserId)
-        .listen((rows) {
+        .listen((rows) async {
           for (final row in rows) {
             final callId = row['id'] as String;
             final status = row['status'] as String?;
@@ -109,23 +135,32 @@ class CallService extends ChangeNotifier {
               }
 
               _ringingCallId = callId;
+              final callerId = row['caller_id'] as String;
               final callerName =
                   (row['caller_name'] as String?) ?? 'Lafzio User';
+              final avatarUrl = await resolvePeerAvatarUrl(callerId);
+              if (_phase != CallPhase.idle) continue;
               SoundService.startRingtone();
-              NotificationService.instance
-                  .showIncomingCall(callerName: callerName);
+              NotificationService.instance.showIncomingCall(
+                callerName: callerName,
+                callId: callId,
+                avatarUrl: avatarUrl,
+              );
               _incomingController.add(
                 IncomingCallInvite(
                   callId: callId,
-                  callerId: row['caller_id'] as String,
+                  callerId: callerId,
                   callerName: callerName,
+                  callerAvatarUrl: avatarUrl,
                 ),
               );
             } else if ((status == 'ended' || status == 'declined') &&
-                _ringingCallId == callId) {
-              _ringingCallId = null;
-              SoundService.stopRingtone();
-              NotificationService.instance.cancelIncomingCall();
+                (_ringingCallId == callId || _phase == CallPhase.idle)) {
+              if (_ringingCallId == callId) {
+                _ringingCallId = null;
+                SoundService.stopRingtone();
+              }
+              NotificationService.instance.cancelIncomingCall(callId: callId);
               _ringCancelledController.add(callId);
             }
           }
@@ -143,6 +178,7 @@ class CallService extends ChangeNotifier {
       _resetFlags();
       _peerId = peerId;
       _peerName = peerName;
+      _peerAvatarUrl = await resolvePeerAvatarUrl(peerId);
       _direction = CallDirection.outgoing;
       _phase = CallPhase.calling;
       notifyListeners();
@@ -167,6 +203,18 @@ class CallService extends ChangeNotifier {
         'callee_name': peerName,
         'status': 'calling',
       });
+
+      unawaited(
+        PushService.instance.sendPush(
+          recipientId: peerId,
+          type: 'call',
+          data: {
+            'call_id': callId,
+            'caller_id': myUserId,
+            'caller_name': myName,
+          },
+        ),
+      );
 
       // Bail out cleanly if user pressed End while awaiting Supabase insert.
       if (_activeCallId != callId) return;
@@ -199,16 +247,46 @@ class CallService extends ChangeNotifier {
   }) async {
     try {
       _ringingCallId = null;
+      _activeCallId = invite.callId;
+      _peerId = invite.callerId;
+      _peerName = invite.callerName;
+      _peerAvatarUrl = invite.callerAvatarUrl;
+      _direction = CallDirection.incoming;
+      _phase = CallPhase.connecting;
+      notifyListeners();
+      if (_peerAvatarUrl == null && invite.callerId.isNotEmpty) {
+        unawaited(
+          resolvePeerAvatarUrl(invite.callerId).then((url) {
+            if (url != null && _peerId == invite.callerId) {
+              _peerAvatarUrl = url;
+              notifyListeners();
+            }
+          }),
+        );
+      }
       await SoundService.stopRingtone();
-      await NotificationService.instance.cancelIncomingCall();
+      await NotificationService.instance.cancelIncomingCall(
+        callId: invite.callId,
+      );
       await initRenderers();
       _resetFlags();
       _activeCallId = invite.callId;
       _peerId = invite.callerId;
       _peerName = invite.callerName;
+      _peerAvatarUrl = invite.callerAvatarUrl;
       _direction = CallDirection.incoming;
       _phase = CallPhase.connecting;
       notifyListeners();
+      if (_peerAvatarUrl == null && invite.callerId.isNotEmpty) {
+        unawaited(
+          resolvePeerAvatarUrl(invite.callerId).then((url) {
+            if (url != null && _peerId == invite.callerId) {
+              _peerAvatarUrl = url;
+              notifyListeners();
+            }
+          }),
+        );
+      }
 
       await _openLocalMedia();
       await _createPeerConnection(myUserId: myUserId, callId: invite.callId);
@@ -238,7 +316,7 @@ class CallService extends ChangeNotifier {
   Future<void> declineIncomingCall(String callId) async {
     _ringingCallId = null;
     await SoundService.stopRingtone();
-    await NotificationService.instance.cancelIncomingCall();
+    await NotificationService.instance.cancelIncomingCall(callId: callId);
     if (SupabaseService.isReady) {
       try {
         await SupabaseService.client
@@ -275,6 +353,18 @@ class CallService extends ChangeNotifier {
     await _teardown();
 
     if (callId != null && SupabaseService.isReady) {
+      if (direction == CallDirection.outgoing &&
+          connectedAt == null &&
+          peerId != null &&
+          peerId.isNotEmpty) {
+        unawaited(
+          PushService.instance.sendPush(
+            recipientId: peerId,
+            type: 'call_ended',
+            data: {'call_id': callId},
+          ),
+        );
+      }
       try {
         await SupabaseService.client
             .from('calls')
@@ -525,7 +615,7 @@ class CallService extends ChangeNotifier {
         .from('calls')
         .stream(primaryKey: ['id'])
         .eq('id', callId)
-        .listen((rows) {
+        .listen((rows) async {
           if (rows.isEmpty) return;
           final status = rows.first['status'] as String?;
           if (status == 'ringing' && _phase == CallPhase.calling) {

@@ -76,6 +76,21 @@ class LocalDbService {
     return rows.map(ChatPreview.fromMap).toList();
   }
 
+  Future<String?> getPeerAvatarUrl(String peerId) async {
+    if (peerId.isEmpty) return null;
+    final db = await database;
+    final rows = await db.query(
+      'chats',
+      columns: ['peer_avatar_url'],
+      where: 'peer_id = ?',
+      whereArgs: [peerId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final url = rows.first['peer_avatar_url'] as String?;
+    return (url == null || url.isEmpty) ? null : url;
+  }
+
   Future<void> upsertChat(ChatPreview chat) async {
     final db = await database;
     await db.insert(
