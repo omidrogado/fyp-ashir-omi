@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../core/services/display_settings.dart';
 import '../core/services/local_db_service.dart';
 import '../core/services/notification_service.dart';
+import '../core/services/push_service.dart';
 import '../core/services/sound_service.dart';
 import '../core/services/supabase_service.dart';
 import '../core/theme/app_colors.dart';
@@ -57,6 +59,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   StreamSubscription<IncomingCallInvite>? _incomingSub;
   StreamSubscription<String>? _ringCancelledSub;
   StreamSubscription<List<Map<String, dynamic>>>? _msgSub;
+  StreamSubscription<Map<String, dynamic>>? _notifTapSub;
+  StreamSubscription<String>? _pushTapSub;
+  StreamSubscription<CallPushAction>? _callActionSub;
+  final Set<String> _handledCallActionIds = {};
   final ValueNotifier<Set<String>> _onlineUserIds = ValueNotifier({});
   RealtimeChannel? _presenceChannel;
   final Set<String> _knownMessageIds = {};
@@ -82,6 +88,136 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       });
       _listenForIncomingMessages(uid);
       _startPresence(uid);
+      unawaited(PushService.instance.syncTokenForUser(uid));
+      _notifTapSub =
+          NotificationService.instance.notificationTaps.listen((payload) {
+        final chatId = payload['chat_id']?.toString();
+        if (payload['type'] == 'message' &&
+            chatId != null &&
+            chatId.isNotEmpty) {
+          unawaited(_openConversationById(chatId));
+        }
+      });
+      _pushTapSub = PushService.instance.chatNotificationTaps
+          .listen((chatId) => unawaited(_openConversationById(chatId)));
+      _callActionSub = PushService.instance.callNotificationActions
+          .listen(_handleCallPushAction);
+      final launchPayload =
+          NotificationService.instance.consumeLaunchPayload();
+      final launchChatId =
+          launchPayload?['chat_id']?.toString() ??
+          PushService.instance.consumePendingLaunchChatId();
+      if (launchChatId != null && launchChatId.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) unawaited(_openConversationById(launchChatId));
+        });
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        final pendingCall =
+            await PushService.instance.consumePendingCallAction();
+        if (pendingCall != null && mounted) {
+          _handleCallPushAction(pendingCall);
+        } else if (mounted) {
+          unawaited(_checkFullScreenCallPermission());
+        }
+      });
+    }
+  }
+
+  Future<void> _checkFullScreenCallPermission() async {
+    final allowed = await PushService.instance.canUseFullScreenIntent();
+    if (allowed || !mounted) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getBool('prompted_fsi_v1') ?? false) return;
+    await prefs.setBool('prompted_fsi_v1', true);
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Allow Lock-Screen Calls'),
+        content: const Text(
+          'To wake your locked phone and show full-screen incoming video calls, enable "Full screen notifications" for Lafzio.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Later'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              PushService.instance.openFullScreenIntentSettings();
+            },
+            child: const Text('Open Settings'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _handleCallPushAction(CallPushAction action) {
+    if (!mounted || action.callId.isEmpty) return;
+    final uid = widget.auth.currentUser?.id;
+    if (uid == null || uid.isEmpty) return;
+    final invite = IncomingCallInvite(
+      callId: action.callId,
+      callerId: action.callerId,
+      callerName: action.callerName,
+    );
+
+    if (action.action == 'answer') {
+      if (!_handledCallActionIds.add(action.callId)) return;
+      if (_showingIncomingCallId == action.callId) {
+        _showingIncomingCallId = null;
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute<void>(
+            builder: (_) => CallScreen(
+              callService: widget.callService,
+              dangerService: widget.dangerService,
+            ),
+          ),
+        );
+      } else {
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => CallScreen(
+              callService: widget.callService,
+              dangerService: widget.dangerService,
+            ),
+          ),
+        );
+      }
+      unawaited(
+        widget.callService.acceptIncomingCall(
+          invite: invite,
+          myUserId: uid,
+        ),
+      );
+      return;
+    }
+
+    // action == 'open' -> open full-screen IncomingCallScreen with continuous ringtone
+    if (widget.callService.phase == CallPhase.idle) {
+      unawaited(SoundService.startRingtone());
+    }
+    _onIncomingCall(invite);
+  }
+
+  Future<void> _openConversationById(String chatId) async {
+    if (!mounted) return;
+    if (_openChatId == chatId) return;
+    var chats = await _chatsRepo.loadCachedChats();
+    var target = chats.where((c) => c.chatId == chatId).firstOrNull;
+    final uid = widget.auth.currentUser?.id;
+    if (target == null && uid != null) {
+      try {
+        chats = await _chatsRepo.syncRemoteChats(uid);
+        target = chats.where((c) => c.chatId == chatId).firstOrNull;
+      } catch (_) {}
+    }
+    if (target != null && mounted) {
+      setState(() => _tab = 0);
+      await _openConversation(target);
     }
   }
 
@@ -115,6 +251,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _inForeground = state == AppLifecycleState.resumed;
+    if (_inForeground) {
+      unawaited(widget.dangerService.syncWithNative());
+    }
     final channel = _presenceChannel;
     final uid = widget.auth.currentUser?.id;
     if (channel == null || uid == null) return;
@@ -161,6 +300,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
               NotificationService.instance.showMessageNotification(
                 senderName: senderName,
                 body: text,
+                chatId: chatId,
+                messageId: id,
               );
             }
           }
@@ -176,13 +317,22 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   }
 
   void _onIncomingCall(IncomingCallInvite invite) {
-    if (!mounted || _showingIncomingCallId != null) return;
+    if (!mounted ||
+        _showingIncomingCallId != null ||
+        _handledCallActionIds.contains(invite.callId) ||
+        widget.callService.phase != CallPhase.idle) {
+      return;
+    }
     _showingIncomingCallId = invite.callId;
     final uid = widget.auth.currentUser?.id ?? '';
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (incomingCtx) => IncomingCallScreen(
           callerName: invite.callerName,
+          callerAvatarUrl: invite.callerAvatarUrl,
+          paletteIndex: invite.callerId.hashCode.abs(),
+          resolveAvatar: () =>
+              widget.callService.resolvePeerAvatarUrl(invite.callerId),
           onDecline: () async {
             _showingIncomingCallId = null;
             if (incomingCtx.mounted) Navigator.of(incomingCtx).pop();
@@ -256,6 +406,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     _msgSub?.cancel();
     _incomingSub?.cancel();
     _ringCancelledSub?.cancel();
+    _notifTapSub?.cancel();
+    _pushTapSub?.cancel();
+    _callActionSub?.cancel();
     final ch = _presenceChannel;
     if (ch != null && SupabaseService.isReady) {
       ch.untrack();
@@ -320,6 +473,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                   ),
                 ),
                 onLogout: () async {
+                  final uid = widget.auth.currentUser?.id;
+                  if (uid != null) {
+                    await PushService.instance.clearTokenForUser(uid);
+                  }
                   await _presenceChannel?.untrack();
                   await widget.auth.logout();
                   widget.onLoggedOut();
