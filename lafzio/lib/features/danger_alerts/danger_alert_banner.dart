@@ -56,8 +56,6 @@ class _DangerAlertBannerState extends State<DangerAlertBanner>
       return const SizedBox.shrink();
     }
 
-    final confidencePct = (detection.confidence * 100).toStringAsFixed(0);
-
     return SafeArea(
       bottom: false,
       child: AnimatedBuilder(
@@ -116,7 +114,7 @@ class _DangerAlertBannerState extends State<DangerAlertBanner>
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '${detection.rawLabel} ($confidencePct%) • ${detection.type.subtitle}',
+                    '${detection.rawLabel} · ${detection.matchStrengthLabel} · ${detection.type.subtitle}. Check your surroundings.',
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 12.5,

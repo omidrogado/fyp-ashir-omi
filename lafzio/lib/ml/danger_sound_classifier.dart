@@ -53,6 +53,9 @@ class DangerDetection {
     required this.confidence,
     required this.timestamp,
   });
+
+  String get matchStrengthLabel =>
+      confidence >= 0.60 ? 'Strong match' : 'Possible match';
 }
 
 abstract class DangerClassifier {

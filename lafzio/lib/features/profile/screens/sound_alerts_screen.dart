@@ -51,7 +51,7 @@ class SoundAlertsScreen extends StatelessWidget {
               final bgEnabled = dangerService.backgroundEnabled;
               final statusText = dangerService.errorMessage ??
                   (bgEnabled
-                      ? 'Listening while the app is open'
+                      ? 'Listening 24/7 (even when app is closed)'
                       : 'Paused outside calls');
 
               return ListView(
@@ -224,7 +224,7 @@ class SoundAlertsScreen extends StatelessWidget {
                                   tileColor: c.danger,
                                   title: ev.type.title,
                                   subtitle:
-                                      '${(ev.confidence * 100).round()}% · ${DateFormatter.chatTime(ev.timestamp)}',
+                                      '${ev.matchStrengthLabel} · ${DateFormatter.chatTime(ev.timestamp)}',
                                 ),
                             ],
                           ),
