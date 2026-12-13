@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/services/local_db_service.dart';
+import '../../core/services/push_service.dart';
 import '../../core/services/supabase_service.dart';
 import '../chats/models/chat_preview.dart';
 import 'models/message.dart';
@@ -95,6 +96,7 @@ class ConversationRepository {
         lastMessage: msg.text,
         updatedAt: now,
         paletteIndex: chat.paletteIndex,
+        peerAvatarUrl: chat.peerAvatarUrl,
       ),
     );
 
@@ -111,6 +113,17 @@ class ConversationRepository {
         'last_message': msg.text,
         'updated_at': now.toUtc().toIso8601String(),
       }).eq('id', chat.chatId);
+      unawaited(
+        PushService.instance.sendPush(
+          recipientId: chat.peerId,
+          type: 'message',
+          data: {
+            'chat_id': chat.chatId,
+            'message_id': msg.id,
+            'body': msg.text,
+          },
+        ),
+      );
     }
 
     return msg;
