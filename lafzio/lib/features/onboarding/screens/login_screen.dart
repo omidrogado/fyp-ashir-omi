@@ -7,8 +7,7 @@ import '../../../core/widgets/primary_button.dart';
 import '../../auth/auth_controller.dart';
 
 /// Redesigned Sign In screen matching `Lafzio: Sign in` HTML:
-/// gradient hero with concentric rings, peeking Lafzi mascot that closes eyes
-/// when the obscured password field is focused, and rounded bottom sheet.
+/// gradient hero with concentric rings, peeking Lafzi mascot, and rounded bottom sheet.
 class LoginScreen extends StatefulWidget {
   const LoginScreen({
     super.key,
@@ -31,8 +30,6 @@ class _LoginScreenState extends State<LoginScreen> {
   final _phoneFocus = FocusNode();
   final _pwFocus = FocusNode();
   bool _obscure = true;
-
-  bool get _isShy => _pwFocus.hasFocus && _obscure;
 
   @override
   void initState() {
@@ -206,8 +203,8 @@ class _LoginScreenState extends State<LoginScreen> {
                                               ),
                                             ),
                                             Container(
-                                              height: 28,
-                                              width: 0.7,
+                                              height: 20,
+                                              width: 0.8,
                                               margin: const EdgeInsets.symmetric(
                                                 horizontal: 12,
                                               ),
@@ -311,14 +308,11 @@ class _LoginScreenState extends State<LoginScreen> {
                           ),
 
                           // Peeking Lafzi mascot overlapping top of bottom sheet
-                          Positioned(
+                          const Positioned(
                             right: 26,
                             top: 132,
                             child: IgnorePointer(
-                              child: LafziMascot(
-                                size: 150,
-                                closeEyes: _isShy,
-                              ),
+                              child: LafziMascot(size: 150),
                             ),
                           ),
                         ],
@@ -376,7 +370,6 @@ class _SignInField extends StatelessWidget {
       ),
       child: Row(
         children: [
-          if (leading != null) leading!,
           Expanded(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -391,8 +384,14 @@ class _SignInField extends StatelessWidget {
                     color: c.sec,
                   ),
                 ),
-                const SizedBox(height: 2),
-                child,
+                const SizedBox(height: 4),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    if (leading != null) leading!,
+                    Expanded(child: child),
+                  ],
+                ),
               ],
             ),
           ),

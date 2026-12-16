@@ -161,7 +161,7 @@ class _PermissionsScreenState extends State<PermissionsScreen>
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            'Lafzio needs these for video calls, lock-screen call wakeups, notifications, and on-device danger sound alerts.',
+                            'Needed for calls, messages, and sound alerts.',
                             style: AppTextStyles.body(c.sec),
                           ),
                           const SizedBox(height: 22),
@@ -171,7 +171,7 @@ class _PermissionsScreenState extends State<PermissionsScreen>
                                 icon: Icons.camera_alt_outlined,
                                 tileColor: c.tileLock,
                                 title: 'Camera',
-                                subtitle: 'Runs 1-to-1 video calls',
+                                subtitle: 'For video calls',
                                 trailing: _AllowChip(
                                   granted: _camera,
                                   onTap: () async {
@@ -185,8 +185,7 @@ class _PermissionsScreenState extends State<PermissionsScreen>
                                 icon: Icons.mic_none_rounded,
                                 tileColor: c.tileEar,
                                 title: 'Microphone',
-                                subtitle:
-                                    'Calls and on-device danger-sound alerts',
+                                subtitle: 'For calls and sound alerts',
                                 trailing: _AllowChip(
                                   granted: _mic,
                                   onTap: () async {
@@ -200,7 +199,7 @@ class _PermissionsScreenState extends State<PermissionsScreen>
                                 icon: Icons.notifications_none_rounded,
                                 tileColor: c.tileBell,
                                 title: 'Notifications',
-                                subtitle: 'Messages, calls & danger alerts',
+                                subtitle: 'For messages and calls',
                                 trailing: _AllowChip(
                                   granted: _notifications,
                                   onTap: () async {
@@ -216,8 +215,7 @@ class _PermissionsScreenState extends State<PermissionsScreen>
                                 icon: Icons.phone_in_talk_outlined,
                                 tileColor: c.tileHelp,
                                 title: 'Lock-screen calls',
-                                subtitle:
-                                    'Wake phone & show full-screen calls',
+                                subtitle: 'Show calls when locked',
                                 trailing: _AllowChip(
                                   granted: _lockScreenCalls,
                                   onTap: () async {
@@ -231,8 +229,7 @@ class _PermissionsScreenState extends State<PermissionsScreen>
                                 icon: Icons.battery_saver_outlined,
                                 tileColor: c.tileType,
                                 title: 'Unrestricted background',
-                                subtitle:
-                                    'Receive calls & messages when app is closed',
+                                subtitle: 'Receive calls when app is closed',
                                 trailing: _AllowChip(
                                   granted: _unrestrictedBattery,
                                   onTap: () async {
@@ -245,32 +242,6 @@ class _PermissionsScreenState extends State<PermissionsScreen>
                                 ),
                               ),
                             ],
-                          ),
-                          const SizedBox(height: 14),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Sound analysis stays on your phone. On Xiaomi, Oppo, or Vivo phones, also allow "Show on lock screen" and "Autostart" in App Settings.',
-                                  style: TextStyle(fontSize: 13, color: c.sec),
-                                ),
-                                const SizedBox(height: 6),
-                                GestureDetector(
-                                  onTap: () =>
-                                      PermissionService.openSystemAppSettings(),
-                                  child: Text(
-                                    'Open App Settings',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                      color: c.accent,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
                           ),
                         ],
                       ),
