@@ -29,6 +29,7 @@ import java.net.URL
 
 object IncomingCallNotifier {
     const val CHANNEL_ID = "lafzio_calls_callstyle_v1"
+    const val MISSED_CHANNEL_ID = "lafzio_missed_calls_v1"
     const val NOTIF_ID = 2001
 
     const val EXTRA_ACTION = "lafzio_call_action"
@@ -38,6 +39,7 @@ object IncomingCallNotifier {
 
     const val ACTION_OPEN = "open"
     const val ACTION_ANSWER = "answer"
+    const val ACTION_OPEN_CALLS = "open_calls"
     const val ACTION_DECLINE = "com.example.lafzio.ACTION_DECLINE_CALL"
 
     private const val PREFS_NAME = "lafzio_call_prefs"
@@ -46,6 +48,9 @@ object IncomingCallNotifier {
     private const val KEY_JWT = "supa_jwt"
     private const val KEY_REFRESH = "supa_refresh"
     private const val KEY_ACTIVE_CALL_ID = "active_ringing_call_id"
+    private const val KEY_ACTIVE_CALLER_ID = "active_ringing_caller_id"
+    private const val KEY_ACTIVE_CALLER_NAME = "active_ringing_caller_name"
+    private const val KEY_LAST_MISSED_CALL_ID = "last_missed_call_id"
 
     fun canUseFullScreenIntent(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < 34) return true
@@ -67,6 +72,8 @@ object IncomingCallNotifier {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_ACTIVE_CALL_ID, callId)
+            .putString(KEY_ACTIVE_CALLER_ID, callerId)
+            .putString(KEY_ACTIVE_CALLER_NAME, safeName)
             .apply()
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
@@ -124,7 +131,7 @@ object IncomingCallNotifier {
             caller,
             declinePendingIntent,
             answerPendingIntent,
-        ).setIsVideo(true)
+        )
 
         val notifBuilder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_call_notif)
@@ -181,9 +188,109 @@ object IncomingCallNotifier {
                 return
             }
         }
-        prefs.edit().remove(KEY_ACTIVE_CALL_ID).apply()
+        prefs.edit()
+            .remove(KEY_ACTIVE_CALL_ID)
+            .remove(KEY_ACTIVE_CALLER_ID)
+            .remove(KEY_ACTIVE_CALLER_NAME)
+            .apply()
         val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         mgr.cancel(NOTIF_ID)
+    }
+
+    fun handleRemoteCallEnded(
+        context: Context,
+        callId: String?,
+        callerIdHint: String? = null,
+        callerNameHint: String? = null,
+    ) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val activeId = prefs.getString(KEY_ACTIVE_CALL_ID, null)
+        val storedCallerId = prefs.getString(KEY_ACTIVE_CALLER_ID, null)
+        val storedCallerName = prefs.getString(KEY_ACTIVE_CALLER_NAME, null)
+        val wasRingingThisCall = !callId.isNullOrEmpty() && activeId == callId
+
+        cancel(context, callId)
+
+        if (wasRingingThisCall) {
+            val resolvedCallerId = callerIdHint?.takeIf { it.isNotEmpty() } ?: storedCallerId.orEmpty()
+            val resolvedCallerName = callerNameHint?.takeIf { it.isNotEmpty() } ?: storedCallerName ?: "Lafzio User"
+            showMissedCall(
+                context = context,
+                callId = callId!!,
+                callerId = resolvedCallerId,
+                callerName = resolvedCallerName,
+            )
+        }
+    }
+
+    fun showMissedCall(
+        context: Context,
+        callId: String,
+        callerId: String,
+        callerName: String,
+        callerAvatarUrl: String? = null,
+    ) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (callId.isNotEmpty() && prefs.getString(KEY_LAST_MISSED_CALL_ID, null) == callId) {
+            return
+        }
+        if (callId.isNotEmpty()) {
+            prefs.edit().putString(KEY_LAST_MISSED_CALL_ID, callId).apply()
+        }
+
+        ensureMissedChannel(context)
+        val safeName = callerName.trim().ifEmpty { "Lafzio User" }
+        val avatarBitmap = resolveCallerAvatarBitmap(context, callerId, callerAvatarUrl)
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            action = "com.example.lafzio.MISSED_CALL_$callId"
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_ACTION, ACTION_OPEN_CALLS)
+            putExtra(EXTRA_CALL_ID, callId)
+            putExtra(EXTRA_CALLER_ID, callerId)
+            putExtra(EXTRA_CALLER_NAME, safeName)
+        }
+        val reqCode = 400 + (callId.hashCode() and 0x0FFF)
+        val openPending = PendingIntent.getActivity(
+            context,
+            reqCode,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val builder = NotificationCompat.Builder(context, MISSED_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_call_notif)
+            .setColor(0xFFE5342A.toInt())
+            .setContentTitle("Missed video call")
+            .setContentText(safeName)
+            .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setContentIntent(openPending)
+        if (avatarBitmap != null) {
+            builder.setLargeIcon(avatarBitmap)
+        }
+
+        val notifId = 2100 + (callId.hashCode() and 0x0FFF)
+        val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        mgr.notify(notifId, builder.build())
+    }
+
+    private fun ensureMissedChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (mgr.getNotificationChannel(MISSED_CHANNEL_ID) != null) return
+        val channel = NotificationChannel(
+            MISSED_CHANNEL_ID,
+            "Missed Calls",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "Notifications when an incoming video call is missed."
+            enableVibration(true)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+        mgr.createNotificationChannel(channel)
     }
 
     fun saveAuthContext(

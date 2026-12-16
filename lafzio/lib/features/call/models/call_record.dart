@@ -1,4 +1,4 @@
-enum CallDirection { incoming, outgoing, missed }
+enum CallDirection { incoming, outgoing, missed, declined }
 
 class CallRecord {
   const CallRecord({
@@ -9,6 +9,7 @@ class CallRecord {
     required this.startedAt,
     this.duration = Duration.zero,
     this.paletteIndex = 0,
+    this.peerAvatarUrl,
   });
 
   final String id;
@@ -18,6 +19,7 @@ class CallRecord {
   final DateTime startedAt;
   final Duration duration;
   final int paletteIndex;
+  final String? peerAvatarUrl;
 
   Map<String, dynamic> toMap() => {
         'id': id,
@@ -27,6 +29,7 @@ class CallRecord {
         'started_at': startedAt.millisecondsSinceEpoch,
         'duration_secs': duration.inSeconds,
         'palette_index': paletteIndex,
+        'peer_avatar_url': peerAvatarUrl,
       };
 
   factory CallRecord.fromMap(Map<String, dynamic> m) => CallRecord(
@@ -42,5 +45,6 @@ class CallRecord {
         ),
         duration: Duration(seconds: (m['duration_secs'] as num?)?.toInt() ?? 0),
         paletteIndex: (m['palette_index'] as num?)?.toInt() ?? 0,
+        peerAvatarUrl: m['peer_avatar_url'] as String?,
       );
 }

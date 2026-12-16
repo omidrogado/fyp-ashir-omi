@@ -46,14 +46,18 @@ class CallService extends ChangeNotifier {
   final List<RTCIceCandidate> _pendingRemoteCandidates = [];
 
   DateTime? _connectedAt;
+  String? _myUserId;
+  String? _myName;
   String? _activeCallId;
   String? _ringingCallId;
+  IncomingCallInvite? _ringingInvite;
   String? _peerId;
   String? _peerName;
   String? _peerAvatarUrl;
   CallDirection _direction = CallDirection.outgoing;
   String? _error;
   Timer? _iceTimeoutTimer;
+  int _historyVersion = 0;
 
   StreamSubscription<List<Map<String, dynamic>>>? _incomingSub;
   StreamSubscription<List<Map<String, dynamic>>>? _signalSub;
@@ -72,6 +76,177 @@ class CallService extends ChangeNotifier {
   String? get peerName => _peerName;
   String? get peerAvatarUrl => _peerAvatarUrl;
   String? get error => _error;
+  int get historyVersion => _historyVersion;
+
+  Future<void> _saveCallRecord(CallRecord record) async {
+    try {
+      await _db.insertCall(record);
+      _historyVersion++;
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  /// Syncs remote call history (including missed/declined calls received while
+  /// closed) and backfills missing peer avatars into local SQLite.
+  Future<List<CallRecord>> syncCallHistory(String myUserId) async {
+    final local = await _db.getCalls();
+    final byId = <String, CallRecord>{for (final r in local) r.id: r};
+
+    if (SupabaseService.isReady && myUserId.isNotEmpty) {
+      try {
+        final rows = await SupabaseService.client
+            .from('calls')
+            .select(
+              'id, caller_id, caller_name, callee_id, callee_name, status, created_at',
+            )
+            .or('caller_id.eq.$myUserId,callee_id.eq.$myUserId')
+            .order('created_at', ascending: false)
+            .limit(50);
+
+        final peerIds = <String>{
+          for (final r in local)
+            if (r.peerId.isNotEmpty && (r.peerAvatarUrl == null || r.peerAvatarUrl!.isEmpty))
+              r.peerId,
+        };
+        for (final row in rows) {
+          final isCaller = row['caller_id'] == myUserId;
+          final pid = (isCaller ? row['callee_id'] : row['caller_id']) as String? ?? '';
+          if (pid.isNotEmpty) peerIds.add(pid);
+        }
+
+        final avatars = await _resolveAvatarMap(peerIds);
+        final now = DateTime.now();
+        bool changed = false;
+
+        for (final row in rows) {
+          final id = row['id'] as String? ?? '';
+          if (id.isEmpty) continue;
+          final isCaller = row['caller_id'] == myUserId;
+          final peerId =
+              (isCaller ? row['callee_id'] : row['caller_id']) as String? ?? '';
+          final peerName =
+              (isCaller ? row['callee_name'] : row['caller_name']) as String? ??
+                  'Lafzio User';
+          final status = row['status'] as String? ?? '';
+          final created =
+              DateTime.tryParse(row['created_at'] as String? ?? '')?.toLocal() ??
+                  now;
+          final avatar = avatars[peerId];
+
+          final existing = byId[id];
+          if (existing != null) {
+            final needsDeclineFix = status == 'declined' &&
+                existing.direction != CallDirection.declined &&
+                existing.duration == Duration.zero;
+            final needsAvatar =
+                (existing.peerAvatarUrl == null || existing.peerAvatarUrl!.isEmpty) &&
+                    avatar != null;
+            if (needsDeclineFix || needsAvatar) {
+              changed = true;
+              await _db.insertCall(
+                CallRecord(
+                  id: existing.id,
+                  peerId: existing.peerId,
+                  peerName: existing.peerName,
+                  direction: needsDeclineFix
+                      ? CallDirection.declined
+                      : existing.direction,
+                  startedAt: existing.startedAt,
+                  duration: existing.duration,
+                  paletteIndex: existing.paletteIndex,
+                  peerAvatarUrl: avatar ?? existing.peerAvatarUrl,
+                ),
+              );
+            }
+            continue;
+          }
+
+          CallDirection? dir;
+          if (status == 'declined') {
+            dir = CallDirection.declined;
+          } else if (isCaller) {
+            dir = CallDirection.outgoing;
+          } else if (status == 'accepted') {
+            dir = CallDirection.incoming;
+          } else if (status == 'ended' ||
+              ((status == 'calling' || status == 'ringing') &&
+                  now.difference(created).inSeconds > 90)) {
+            dir = CallDirection.missed;
+          }
+          if (dir == null) continue;
+
+          changed = true;
+          await _db.insertCall(
+            CallRecord(
+              id: id,
+              peerId: peerId,
+              peerName: peerName,
+              direction: dir,
+              startedAt: created,
+              paletteIndex: peerId.hashCode.abs(),
+              peerAvatarUrl: avatar,
+            ),
+          );
+        }
+
+        // Backfill missing avatars on any local-only legacy call rows.
+        for (final existing in local) {
+          if ((existing.peerAvatarUrl == null || existing.peerAvatarUrl!.isEmpty) &&
+              avatars[existing.peerId] != null) {
+            changed = true;
+            await _db.insertCall(
+              CallRecord(
+                id: existing.id,
+                peerId: existing.peerId,
+                peerName: existing.peerName,
+                direction: existing.direction,
+                startedAt: existing.startedAt,
+                duration: existing.duration,
+                paletteIndex: existing.paletteIndex,
+                peerAvatarUrl: avatars[existing.peerId],
+              ),
+            );
+          }
+        }
+        if (changed) {
+          _historyVersion++;
+          notifyListeners();
+        }
+      } catch (_) {}
+    }
+
+    return _db.getCalls();
+  }
+
+  Future<Map<String, String>> _resolveAvatarMap(Set<String> peerIds) async {
+    final result = <String, String>{};
+    if (peerIds.isEmpty) return result;
+    final missing = <String>[];
+    for (final pid in peerIds) {
+      final cached = await _db.getPeerAvatarUrl(pid);
+      if (cached != null && cached.isNotEmpty) {
+        result[pid] = cached;
+      } else {
+        missing.add(pid);
+      }
+    }
+    if (missing.isNotEmpty && SupabaseService.isReady) {
+      try {
+        final rows = await SupabaseService.client
+            .from('profiles')
+            .select('id, avatar_url')
+            .inFilter('id', missing);
+        for (final row in rows) {
+          final id = row['id'] as String?;
+          final url = row['avatar_url'] as String?;
+          if (id != null && url != null && url.isNotEmpty) {
+            result[id] = url;
+          }
+        }
+      } catch (_) {}
+    }
+    return result;
+  }
 
   Future<String?> resolvePeerAvatarUrl(String peerId) async {
     if (peerId.isEmpty) return null;
@@ -102,6 +277,7 @@ class CallService extends ChangeNotifier {
 
   /// Listens for incoming call invites addressed to [myUserId].
   void listenForIncomingCalls(String myUserId) {
+    _myUserId = myUserId;
     _incomingSub?.cancel();
     if (!SupabaseService.isReady) return;
     final seenCallIds = <String>{};
@@ -140,27 +316,64 @@ class CallService extends ChangeNotifier {
                   (row['caller_name'] as String?) ?? 'Lafzio User';
               final avatarUrl = await resolvePeerAvatarUrl(callerId);
               if (_phase != CallPhase.idle) continue;
+              final invite = IncomingCallInvite(
+                callId: callId,
+                callerId: callerId,
+                callerName: callerName,
+                callerAvatarUrl: avatarUrl,
+              );
+              _ringingInvite = invite;
               SoundService.startRingtone();
               NotificationService.instance.showIncomingCall(
                 callerName: callerName,
                 callId: callId,
                 avatarUrl: avatarUrl,
               );
-              _incomingController.add(
-                IncomingCallInvite(
-                  callId: callId,
-                  callerId: callerId,
-                  callerName: callerName,
-                  callerAvatarUrl: avatarUrl,
-                ),
-              );
+              _incomingController.add(invite);
             } else if ((status == 'ended' || status == 'declined') &&
                 (_ringingCallId == callId || _phase == CallPhase.idle)) {
-              if (_ringingCallId == callId) {
+              final wasRinging = _ringingCallId == callId;
+              final ringingInvite =
+                  _ringingInvite?.callId == callId ? _ringingInvite : null;
+              if (wasRinging) {
                 _ringingCallId = null;
+                _ringingInvite = null;
                 SoundService.stopRingtone();
               }
               NotificationService.instance.cancelIncomingCall(callId: callId);
+              if (wasRinging) {
+                final callerId =
+                    ringingInvite?.callerId ?? (row['caller_id'] as String? ?? '');
+                final callerName = ringingInvite?.callerName ??
+                    (row['caller_name'] as String?) ??
+                    'Lafzio User';
+                final avatarUrl = ringingInvite?.callerAvatarUrl;
+                final missed = status == 'ended';
+                unawaited(
+                  _saveCallRecord(
+                    CallRecord(
+                      id: callId,
+                      peerId: callerId,
+                      peerName: callerName,
+                      direction:
+                          missed ? CallDirection.missed : CallDirection.declined,
+                      startedAt: DateTime.now(),
+                      paletteIndex: callerId.hashCode.abs(),
+                      peerAvatarUrl: avatarUrl,
+                    ),
+                  ),
+                );
+                if (missed) {
+                  unawaited(
+                    NotificationService.instance.showMissedCall(
+                      callerName: callerName,
+                      callerId: callerId,
+                      callId: callId,
+                      avatarUrl: avatarUrl,
+                    ),
+                  );
+                }
+              }
               _ringCancelledController.add(callId);
             }
           }
@@ -173,6 +386,8 @@ class CallService extends ChangeNotifier {
     required String peerId,
     required String peerName,
   }) async {
+    _myUserId = myUserId;
+    _myName = myName;
     try {
       await initRenderers();
       _resetFlags();
@@ -245,8 +460,10 @@ class CallService extends ChangeNotifier {
     required IncomingCallInvite invite,
     required String myUserId,
   }) async {
+    _myUserId = myUserId;
     try {
       _ringingCallId = null;
+      _ringingInvite = null;
       _activeCallId = invite.callId;
       _peerId = invite.callerId;
       _peerName = invite.callerName;
@@ -298,6 +515,19 @@ class CallService extends ChangeNotifier {
             .from('calls')
             .update({'status': 'accepted'})
             .eq('id', invite.callId);
+        unawaited(
+          _saveCallRecord(
+            CallRecord(
+              id: invite.callId,
+              peerId: invite.callerId,
+              peerName: invite.callerName,
+              direction: CallDirection.incoming,
+              startedAt: DateTime.now(),
+              paletteIndex: invite.callerId.hashCode.abs(),
+              peerAvatarUrl: _peerAvatarUrl,
+            ),
+          ),
+        );
         _subscribeCallSignals(
           callId: invite.callId,
           myUserId: myUserId,
@@ -313,8 +543,21 @@ class CallService extends ChangeNotifier {
     }
   }
 
-  Future<void> declineIncomingCall(String callId) async {
+  Future<void> declineIncomingCall(
+    String callId, {
+    IncomingCallInvite? invite,
+  }) async {
+    final targetInvite =
+        invite ?? (_ringingInvite?.callId == callId ? _ringingInvite : null);
+    final peerId = targetInvite?.callerId ?? _peerId ?? '';
+    final peerName = targetInvite?.callerName ?? _peerName ?? 'Lafzio User';
+    var avatarUrl = targetInvite?.callerAvatarUrl ?? _peerAvatarUrl;
+    if (avatarUrl == null && peerId.isNotEmpty) {
+      avatarUrl = await resolvePeerAvatarUrl(peerId);
+    }
+
     _ringingCallId = null;
+    _ringingInvite = null;
     await SoundService.stopRingtone();
     await NotificationService.instance.cancelIncomingCall(callId: callId);
     if (SupabaseService.isReady) {
@@ -325,23 +568,24 @@ class CallService extends ChangeNotifier {
             .eq('id', callId);
       } catch (_) {}
     }
-    try {
-      await _db.insertCall(
-        CallRecord(
-          id: callId,
-          peerId: _peerId ?? '',
-          peerName: _peerName ?? 'Unknown',
-          direction: CallDirection.missed,
-          startedAt: DateTime.now(),
-        ),
-      );
-    } catch (_) {}
+    await _saveCallRecord(
+      CallRecord(
+        id: callId,
+        peerId: peerId,
+        peerName: peerName,
+        direction: CallDirection.declined,
+        startedAt: DateTime.now(),
+        paletteIndex: peerId.hashCode.abs(),
+        peerAvatarUrl: avatarUrl,
+      ),
+    );
   }
 
   Future<void> endCall() async {
     final callId = _activeCallId;
     final peerId = _peerId;
     final peerName = _peerName;
+    final peerAvatarUrl = _peerAvatarUrl;
     final direction = _direction;
     final connectedAt = _connectedAt;
     final duration = connectedAt != null
@@ -361,7 +605,11 @@ class CallService extends ChangeNotifier {
           PushService.instance.sendPush(
             recipientId: peerId,
             type: 'call_ended',
-            data: {'call_id': callId},
+            data: {
+              'call_id': callId,
+              if (_myUserId != null) 'caller_id': _myUserId!,
+              if (_myName != null) 'caller_name': _myName!,
+            },
           ),
         );
       }
@@ -374,19 +622,18 @@ class CallService extends ChangeNotifier {
     }
 
     if (callId != null && peerName != null) {
-      try {
-        await _db.insertCall(
-          CallRecord(
-            id: callId,
-            peerId: peerId ?? '',
-            peerName: peerName,
-            direction: direction,
-            startedAt: connectedAt ?? DateTime.now(),
-            duration: duration,
-            paletteIndex: (peerId ?? '').hashCode.abs(),
-          ),
-        );
-      } catch (_) {}
+      await _saveCallRecord(
+        CallRecord(
+          id: callId,
+          peerId: peerId ?? '',
+          peerName: peerName,
+          direction: direction,
+          startedAt: connectedAt ?? DateTime.now(),
+          duration: duration,
+          paletteIndex: (peerId ?? '').hashCode.abs(),
+          peerAvatarUrl: peerAvatarUrl,
+        ),
+      );
     }
   }
 
@@ -627,8 +874,33 @@ class CallService extends ChangeNotifier {
             _startIceTimeoutCheck();
             notifyListeners();
           } else if (status == 'declined' || status == 'ended') {
+            final activeId = _activeCallId;
+            final peerId = _peerId;
+            final peerName = _peerName;
+            final peerAvatarUrl = _peerAvatarUrl;
+            final activeDirection = _direction;
+            final connectedAt = _connectedAt;
+            final duration = connectedAt != null
+                ? DateTime.now().difference(connectedAt)
+                : Duration.zero;
             _activeCallId = null;
-            _teardown();
+            await _teardown();
+            if (activeId != null && peerName != null) {
+              await _saveCallRecord(
+                CallRecord(
+                  id: activeId,
+                  peerId: peerId ?? '',
+                  peerName: peerName,
+                  direction: status == 'declined'
+                      ? CallDirection.declined
+                      : activeDirection,
+                  startedAt: connectedAt ?? DateTime.now(),
+                  duration: duration,
+                  paletteIndex: (peerId ?? '').hashCode.abs(),
+                  peerAvatarUrl: peerAvatarUrl,
+                ),
+              );
+            }
           }
         });
   }

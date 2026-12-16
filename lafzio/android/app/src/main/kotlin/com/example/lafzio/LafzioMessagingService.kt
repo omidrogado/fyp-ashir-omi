@@ -37,7 +37,9 @@ class LafzioMessagingService : FlutterFirebaseMessagingService() {
 
         if (type == "call_ended") {
             val callId = data["call_id"]
-            IncomingCallNotifier.cancel(this, callId)
+            val callerId = data["caller_id"]
+            val callerName = data["caller_name"] ?: data["sender_name"]
+            IncomingCallNotifier.handleRemoteCallEnded(this, callId, callerId, callerName)
             return
         }
 

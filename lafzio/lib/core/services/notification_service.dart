@@ -202,4 +202,48 @@ class NotificationService {
       debugPrint('NotificationService cancelIncomingCall error: $e');
     }
   }
+
+  Future<void> showMissedCall({
+    required String callerName,
+    String? callerId,
+    String? callId,
+    String? avatarUrl,
+  }) async {
+    try {
+      await _nativeCallChannel.invokeMethod<void>('showMissedCall', {
+        'call_id': callId ?? '',
+        'caller_id': callerId ?? '',
+        'caller_name': callerName,
+        'avatar_url': avatarUrl,
+      });
+      return;
+    } on MissingPluginException {
+      // Fallback below for unit tests / non-Android hosts
+    } catch (_) {}
+
+    try {
+      await init();
+      final largeIcon = _largeIconFromAvatarUrl(avatarUrl);
+      final androidDetails = AndroidNotificationDetails(
+        'lafzio_missed_calls_v1',
+        'Missed Calls',
+        channelDescription: 'Notifications when an incoming video call is missed.',
+        importance: Importance.high,
+        priority: Priority.high,
+        category: AndroidNotificationCategory.missedCall,
+        color: const Color(0xFFE5342A),
+        largeIcon: largeIcon,
+      );
+      final notifId = 2100 + ((callId ?? callerName).hashCode & 0x0FFF);
+      await _plugin.show(
+        notifId,
+        'Missed video call',
+        callerName,
+        NotificationDetails(android: androidDetails),
+        payload: jsonEncode({'type': 'missed_call', 'call_id': callId ?? ''}),
+      );
+    } catch (e) {
+      debugPrint('NotificationService showMissedCall error: $e');
+    }
+  }
 }
