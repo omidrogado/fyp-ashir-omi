@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 import '../../features/call/models/call_record.dart';
@@ -7,6 +8,8 @@ import '../../features/conversation/models/message.dart';
 /// Local SQLite cache for offline chat history and call logs (SRDS LFR-006, LFR-015).
 class LocalDbService {
   LocalDbService._();
+  @visibleForTesting
+  LocalDbService.forTest();
   static final LocalDbService instance = LocalDbService._();
 
   Database? _db;
@@ -16,7 +19,7 @@ class LocalDbService {
     final dbPath = await getDatabasesPath();
     _db = await openDatabase(
       p.join(dbPath, 'lafzio_local.db'),
-      version: 3,
+      version: 6,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE chats (
@@ -28,7 +31,8 @@ class LocalDbService {
             updated_at INTEGER NOT NULL,
             unread_count INTEGER NOT NULL DEFAULT 0,
             palette_index INTEGER NOT NULL DEFAULT 0,
-            peer_avatar_url TEXT
+            peer_avatar_url TEXT,
+            peer_role TEXT
           )
         ''');
         await db.execute('''
@@ -39,7 +43,10 @@ class LocalDbService {
             text TEXT NOT NULL,
             created_at INTEGER NOT NULL,
             status TEXT NOT NULL DEFAULT 'sent',
-            read_at INTEGER
+            read_at INTEGER,
+            media_type TEXT NOT NULL DEFAULT 'text',
+            media_url TEXT,
+            media_name TEXT
           )
         ''');
         await db.execute(
@@ -53,7 +60,8 @@ class LocalDbService {
             direction TEXT NOT NULL,
             started_at INTEGER NOT NULL,
             duration_secs INTEGER NOT NULL DEFAULT 0,
-            palette_index INTEGER NOT NULL DEFAULT 0
+            palette_index INTEGER NOT NULL DEFAULT 0,
+            peer_avatar_url TEXT
           )
         ''');
       },
@@ -64,6 +72,20 @@ class LocalDbService {
         if (oldVersion < 3) {
           await db
               .execute('ALTER TABLE chats ADD COLUMN peer_avatar_url TEXT');
+        }
+        if (oldVersion < 4) {
+          await db
+              .execute('ALTER TABLE calls ADD COLUMN peer_avatar_url TEXT');
+        }
+        if (oldVersion < 5) {
+          await db.execute(
+            "ALTER TABLE messages ADD COLUMN media_type TEXT NOT NULL DEFAULT 'text'",
+          );
+          await db.execute('ALTER TABLE messages ADD COLUMN media_url TEXT');
+          await db.execute('ALTER TABLE messages ADD COLUMN media_name TEXT');
+        }
+        if (oldVersion < 6) {
+          await db.execute('ALTER TABLE chats ADD COLUMN peer_role TEXT');
         }
       },
     );
@@ -89,6 +111,17 @@ class LocalDbService {
     if (rows.isEmpty) return null;
     final url = rows.first['peer_avatar_url'] as String?;
     return (url == null || url.isEmpty) ? null : url;
+  }
+
+  Future<void> updatePeerRole(String peerId, String role) async {
+    if (peerId.isEmpty) return;
+    final db = await database;
+    await db.update(
+      'chats',
+      {'peer_role': role},
+      where: 'peer_id = ?',
+      whereArgs: [peerId],
+    );
   }
 
   Future<void> upsertChat(ChatPreview chat) async {
@@ -128,6 +161,20 @@ class LocalDbService {
       msg.toMap(),
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+  }
+
+  Future<void> upsertMessages(List<ChatMessage> messages) async {
+    if (messages.isEmpty) return;
+    final db = await database;
+    final batch = db.batch();
+    for (final msg in messages) {
+      batch.insert(
+        'messages',
+        msg.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
   }
 
   Future<List<CallRecord>> getCalls() async {
