@@ -159,6 +159,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     if (!mounted || action.callId.isEmpty) return;
     final uid = widget.auth.currentUser?.id;
     if (uid == null || uid.isEmpty) return;
+    if (action.action == 'open_calls') {
+      setState(() => _tab = 1);
+      unawaited(widget.callService.syncCallHistory(uid));
+      return;
+    }
     final invite = IncomingCallInvite(
       callId: action.callId,
       callerId: action.callerId,
@@ -251,11 +256,14 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _inForeground = state == AppLifecycleState.resumed;
+    final uid = widget.auth.currentUser?.id;
     if (_inForeground) {
       unawaited(widget.dangerService.syncWithNative());
+      if (uid != null && uid.isNotEmpty) {
+        unawaited(widget.callService.syncCallHistory(uid));
+      }
     }
     final channel = _presenceChannel;
-    final uid = widget.auth.currentUser?.id;
     if (channel == null || uid == null) return;
     if (_inForeground) {
       channel.track({'user_id': uid});
@@ -288,7 +296,16 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             if (r['sender_id'] == myUserId) continue;
 
             final chatId = r['chat_id'] as String? ?? '';
-            final text = r['text'] as String? ?? 'New message';
+            final rawText = (r['text'] as String? ?? '').trim();
+            final mediaType = r['media_type'] as String? ?? 'text';
+            final text = rawText.isNotEmpty
+                ? rawText
+                : switch (mediaType) {
+                    'image' => 'Photo',
+                    'video' => 'Video',
+                    'document' => r['media_name'] as String? ?? 'Document',
+                    _ => 'New message',
+                  };
 
             if (_inForeground && _openChatId == chatId) {
               SoundService.playMessageTone();
@@ -336,7 +353,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           onDecline: () async {
             _showingIncomingCallId = null;
             if (incomingCtx.mounted) Navigator.of(incomingCtx).pop();
-            await widget.callService.declineIncomingCall(invite.callId);
+            await widget.callService.declineIncomingCall(
+              invite.callId,
+              invite: invite,
+            );
           },
           onAccept: () {
             _showingIncomingCallId = null;
@@ -441,6 +461,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
               ),
               CallsScreen(
                 db: LocalDbService.instance,
+                callService: widget.callService,
+                myUserId: widget.auth.currentUser?.id,
                 onCallPeer: _startVideoCall,
               ),
               const MySignsScreen(),
@@ -491,7 +513,13 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             child: LafzioBottomNavBar(
               currentIndex: _tab,
               chatsBadgeCount: _unreadChatsCount,
-              onTap: (i) => setState(() => _tab = i),
+              onTap: (i) {
+                setState(() => _tab = i);
+                final uid = widget.auth.currentUser?.id;
+                if (i == 1 && uid != null && uid.isNotEmpty) {
+                  unawaited(widget.callService.syncCallHistory(uid));
+                }
+              },
             ),
           ),
         ],

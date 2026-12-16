@@ -9,6 +9,7 @@ class PeerSearchResult {
     required this.username,
     required this.phone,
     this.avatarUrl,
+    this.role,
   });
 
   final String id;
@@ -16,6 +17,7 @@ class PeerSearchResult {
   final String username;
   final String phone;
   final String? avatarUrl;
+  final String? role;
 }
 
 class ChatsRepository {
@@ -44,7 +46,7 @@ class ChatsRepository {
       try {
         peer = await SupabaseService.client
             .from('profiles')
-            .select('name, username, avatar_url')
+            .select('name, username, avatar_url, role')
             .eq('id', peerId)
             .maybeSingle();
       } catch (_) {
@@ -67,6 +69,7 @@ class ChatsRepository {
                 .toLocal(),
         paletteIndex: peerId.hashCode.abs(),
         peerAvatarUrl: peer?['avatar_url'] as String?,
+        peerRole: peer?['role'] as String?,
       );
       await _db.upsertChat(chat);
     }
@@ -86,7 +89,7 @@ class ChatsRepository {
     try {
       rows = await SupabaseService.client
           .from('profiles')
-          .select('id, name, username, phone, avatar_url')
+          .select('id, name, username, phone, avatar_url, role')
           .neq('id', myUserId)
           .or('username.ilike.%$q%,phone.ilike.%$q%,name.ilike.%$q%')
           .limit(20);
@@ -107,6 +110,7 @@ class ChatsRepository {
         username: m['username'] as String? ?? '',
         phone: m['phone'] as String? ?? '',
         avatarUrl: m['avatar_url'] as String?,
+        role: m['role'] as String?,
       );
     }).toList();
   }
@@ -137,6 +141,7 @@ class ChatsRepository {
       updatedAt: DateTime.now(),
       paletteIndex: peer.id.hashCode.abs(),
       peerAvatarUrl: peer.avatarUrl,
+      peerRole: peer.role,
     );
     await _db.upsertChat(preview);
     return preview;
