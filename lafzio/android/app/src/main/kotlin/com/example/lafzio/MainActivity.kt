@@ -1,17 +1,25 @@
 package com.example.lafzio
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.media.AudioAttributes
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
+import android.webkit.MimeTypeMap
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -23,6 +31,7 @@ class MainActivity : FlutterActivity() {
     private val soundChannelName = "com.lafzio.sounds"
     private val callChannelName = "com.lafzio.calls"
     private val dangerChannelName = "com.lafzio.danger"
+    private val mediaChannelName = "com.lafzio.media"
     private var ringtonePlayer: MediaPlayer? = null
     private var callChannel: MethodChannel? = null
     private var dangerChannel: MethodChannel? = null
@@ -87,6 +96,22 @@ class MainActivity : FlutterActivity() {
                     "cancelIncomingCall" -> {
                         val callId = call.argument<String>("call_id")
                         IncomingCallNotifier.cancel(this@MainActivity, callId)
+                        result.success(null)
+                    }
+                    "showMissedCall" -> {
+                        val callId = call.argument<String>("call_id") ?: ""
+                        val callerId = call.argument<String>("caller_id") ?: ""
+                        val callerName = call.argument<String>("caller_name") ?: "Lafzio User"
+                        val avatarUrl = call.argument<String>("avatar_url")
+                        Thread {
+                            IncomingCallNotifier.showMissedCall(
+                                context = applicationContext,
+                                callId = callId,
+                                callerId = callerId,
+                                callerName = callerName,
+                                callerAvatarUrl = avatarUrl,
+                            )
+                        }.start()
                         result.success(null)
                     }
                     "setCallScreenActive" -> {
@@ -202,6 +227,116 @@ class MainActivity : FlutterActivity() {
                 dangerChannel?.invokeMethod("onBackgroundStateChanged", enabled)
             },
         )
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, mediaChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "extractVideoInfo" -> {
+                        val path = call.argument<String>("path") ?: ""
+                        if (path.isEmpty()) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        Thread {
+                            val info = extractVideoInfo(path)
+                            runOnUiThread { result.success(info) }
+                        }.start()
+                    }
+                    "openDocument" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        val name = call.argument<String>("name") ?: "document"
+                        if (url.isEmpty()) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        Thread {
+                            val ok = openDocumentOnDevice(url, name)
+                            runOnUiThread { result.success(ok) }
+                        }.start()
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun extractVideoInfo(path: String): Map<String, Any>? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            if (path.startsWith("http://") || path.startsWith("https://")) {
+                retriever.setDataSource(path, HashMap())
+            } else {
+                retriever.setDataSource(path)
+            }
+            val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            val frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(
+                    0L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    540,
+                    540,
+                )
+            } else {
+                retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            }
+            val out = ByteArrayOutputStream()
+            frame?.compress(Bitmap.CompressFormat.JPEG, 80, out)
+            frame?.recycle()
+            mapOf(
+                "thumb" to out.toByteArray(),
+                "duration_secs" to (durMs / 1000L).toInt().coerceAtLeast(0),
+            )
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun openDocumentOnDevice(urlOrPath: String, rawName: String): Boolean {
+        return try {
+            val safeName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val file: File = if (urlOrPath.startsWith("http://") || urlOrPath.startsWith("https://")) {
+                val dir = File(cacheDir, "lafzio_docs").apply { mkdirs() }
+                val target = File(dir, safeName)
+                if (!target.exists() || target.length() == 0L) {
+                    val conn = (URL(urlOrPath).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 10000
+                        readTimeout = 15000
+                    }
+                    if (conn.responseCode !in 200..299) {
+                        conn.disconnect()
+                        return false
+                    }
+                    conn.inputStream.use { input ->
+                        target.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    conn.disconnect()
+                }
+                target
+            } else {
+                File(urlOrPath)
+            }
+            if (!file.exists()) return false
+
+            val ext = file.extension.lowercase()
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+            val contentUri = FileProvider.getUriForFile(
+                this,
+                "$packageName.lafzio.fileprovider",
+                file,
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun setLockScreenCallMode(enabled: Boolean) {
@@ -236,8 +371,10 @@ class MainActivity : FlutterActivity() {
         // Clear extras so activity recreation does not replay stale actions
         intent.removeExtra(IncomingCallNotifier.EXTRA_ACTION)
 
-        setLockScreenCallMode(true)
-        IncomingCallNotifier.cancel(this, callId)
+        if (action != IncomingCallNotifier.ACTION_OPEN_CALLS) {
+            setLockScreenCallMode(true)
+            IncomingCallNotifier.cancel(this, callId)
+        }
         val payload = mapOf(
             "action" to action,
             "call_id" to callId,

@@ -25,6 +25,9 @@ create table if not exists public.messages (
   chat_id text not null references public.chats(id) on delete cascade,
   sender_id uuid not null references public.profiles(id) on delete cascade,
   text text not null,
+  media_type text not null default 'text' check (media_type in ('text', 'image', 'video', 'document')),
+  media_url text,
+  media_name text,
   status text not null default 'sent' check (status in ('sent', 'delivered', 'read')),
   read_at timestamptz,
   created_at timestamptz not null default now()
@@ -133,3 +136,22 @@ create policy "Users insert own help requests"
 alter publication supabase_realtime add table public.messages;
 alter publication supabase_realtime add table public.calls;
 alter publication supabase_realtime add table public.call_signals;
+
+-- Media attachments migration & storage bucket (`chat-media`)
+alter table public.messages add column if not exists media_type text not null default 'text';
+alter table public.messages add column if not exists media_url text;
+alter table public.messages add column if not exists media_name text;
+
+insert into storage.buckets (id, name, public)
+values ('chat-media', 'chat-media', true)
+on conflict (id) do nothing;
+
+drop policy if exists "Authenticated upload chat-media" on storage.objects;
+create policy "Authenticated upload chat-media"
+  on storage.objects for insert to authenticated
+  with check (bucket_id = 'chat-media');
+
+drop policy if exists "Public read chat-media" on storage.objects;
+create policy "Public read chat-media"
+  on storage.objects for select to public
+  using (bucket_id = 'chat-media');
