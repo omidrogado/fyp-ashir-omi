@@ -8,16 +8,27 @@ import 'package:lafzio/core/services/display_settings.dart';
 import 'package:lafzio/core/services/local_db_service.dart';
 import 'package:lafzio/core/services/permission_service.dart';
 import 'package:lafzio/core/services/push_service.dart';
+import 'package:lafzio/core/theme/app_colors.dart';
 import 'package:lafzio/core/theme/app_theme.dart';
 import 'package:lafzio/core/widgets/app_avatar.dart';
 import 'package:lafzio/core/widgets/bottom_nav_bar.dart';
+import 'package:lafzio/core/widgets/glass_button.dart';
+import 'package:lafzio/core/widgets/lafzi_mascot.dart';
+import 'package:lafzio/core/widgets/message_bubble.dart';
 import 'package:lafzio/features/auth/auth_controller.dart';
 import 'package:lafzio/features/auth/auth_repository.dart';
+import 'package:lafzio/features/call/models/call_record.dart';
+import 'package:lafzio/features/call/screens/calls_screen.dart';
 import 'package:lafzio/features/call/screens/incoming_call_screen.dart';
 import 'package:lafzio/features/chats/chats_repository.dart';
 import 'package:lafzio/features/chats/models/chat_preview.dart';
 import 'package:lafzio/features/chats/screens/chats_screen.dart';
 import 'package:lafzio/features/chats/widgets/story_avatar.dart';
+import 'package:lafzio/features/conversation/conversation_repository.dart';
+import 'package:lafzio/features/conversation/models/message.dart';
+import 'package:lafzio/features/conversation/screens/conversation_screen.dart';
+import 'package:lafzio/features/conversation/widgets/attachment_sheet.dart';
+import 'package:lafzio/features/conversation/widgets/message_input.dart';
 import 'package:lafzio/features/danger_alerts/danger_alert_service.dart';
 import 'package:lafzio/features/danger_alerts/danger_lock_alert_screen.dart';
 import 'package:lafzio/features/danger_alerts/pcm_danger_detector.dart';
@@ -99,6 +110,18 @@ void main() {
     expect(find.text('PK +92'), findsOneWidget);
     expect(find.text('Sign in'), findsOneWidget);
     expect(find.textContaining('Create an account'), findsOneWidget);
+
+    final pkRect = tester.getRect(find.text('PK +92'));
+    final phoneFieldFinder = find.byType(TextField).first;
+    final phoneFieldRect = tester.getRect(phoneFieldFinder);
+    final labelRect = tester.getRect(find.text('Phone number'));
+    expect((pkRect.center.dy - phoneFieldRect.center.dy).abs(), lessThan(4.0));
+    expect(pkRect.top, greaterThan(labelRect.top));
+
+    await tester.tap(find.byType(TextField).last);
+    await tester.pump();
+    final mascot = tester.widget<LafziMascot>(find.byType(LafziMascot));
+    expect(mascot.closeEyes, isFalse);
   });
 
   testWidgets('Redesigned ChatsScreen renders wordmark, live circles, search, and collapses on scroll', (tester) async {
@@ -360,7 +383,7 @@ void main() {
     expect(find.text('Notifications'), findsOneWidget);
     expect(find.text('Lock-screen calls'), findsOneWidget);
     expect(find.text('Unrestricted background'), findsOneWidget);
-    expect(find.text('Open App Settings'), findsOneWidget);
+    expect(find.text('Open App Settings'), findsNothing);
     expect(find.text('Skip for now'), findsOneWidget);
   });
 
@@ -463,6 +486,438 @@ void main() {
     await tester.pump();
     expect(dismissed, isTrue);
   });
+
+  testWidgets('CallsScreen shows all call types with icons and peer avatars', (tester) async {
+    const pngDataUrl =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    final db = _FakeCallDb(
+      calls: [
+        CallRecord(
+          id: 'c1',
+          peerId: 'p1',
+          peerName: 'Umar',
+          direction: CallDirection.incoming,
+          startedAt: DateTime(2026, 12, 16, 18, 0),
+          duration: const Duration(seconds: 65),
+          peerAvatarUrl: pngDataUrl,
+        ),
+        CallRecord(
+          id: 'c2',
+          peerId: 'p2',
+          peerName: 'Sara',
+          direction: CallDirection.outgoing,
+          startedAt: DateTime(2026, 12, 16, 17, 30),
+        ),
+        CallRecord(
+          id: 'c3',
+          peerId: 'p1',
+          peerName: 'Umar',
+          direction: CallDirection.missed,
+          startedAt: DateTime(2026, 12, 16, 17, 0),
+        ),
+        CallRecord(
+          id: 'c4',
+          peerId: 'p2',
+          peerName: 'Sara',
+          direction: CallDirection.declined,
+          startedAt: DateTime(2026, 12, 16, 16, 30),
+        ),
+      ],
+      avatarsByPeer: {'p1': pngDataUrl},
+    );
+
+    final roundTripped = CallRecord.fromMap(
+      CallRecord(
+        id: 'c5',
+        peerId: 'p3',
+        peerName: 'Ali',
+        direction: CallDirection.declined,
+        startedAt: DateTime(2026, 12, 16, 15, 0),
+        peerAvatarUrl: pngDataUrl,
+      ).toMap(),
+    );
+    expect(roundTripped.direction, CallDirection.declined);
+    expect(roundTripped.peerAvatarUrl, pngDataUrl);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: CallsScreen(db: db, onCallPeer: (_, __) {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.call_received_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.call_made_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.call_missed_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.call_missed_outgoing_rounded), findsOneWidget);
+    expect(find.textContaining('Incoming'), findsOneWidget);
+    expect(find.textContaining('1m 5s'), findsOneWidget);
+    expect(find.textContaining('Missed'), findsOneWidget);
+    expect(find.textContaining('Declined'), findsOneWidget);
+    // Two Umar rows hydrated with avatar image (direct + backfilled from chat cache)
+    expect(find.byType(Image), findsNWidgets(2));
+  });
+
+  testWidgets('MessageInput paperclip opens 3-option AttachmentSheet without removed actions or HD', (tester) async {
+    final msgRoundTrip = ChatMessage.fromMap(
+      ChatMessage(
+        id: 'm1',
+        chatId: 'c1',
+        senderId: 'u1',
+        text: '',
+        createdAt: DateTime(2026, 12, 16, 20, 0),
+        mediaType: MessageMediaType.document,
+        mediaUrl: 'https://example.com/notes.pdf',
+        mediaName: 'notes.pdf',
+      ).toMap(),
+    );
+    expect(msgRoundTrip.mediaType, MessageMediaType.document);
+    expect(msgRoundTrip.previewLabel, 'notes.pdf');
+
+    final ctrl = TextEditingController();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: Column(
+            children: [
+              Expanded(
+                child: MessageBubble(
+                  text: '',
+                  isMine: true,
+                  mediaType: MessageMediaType.document,
+                  mediaUrl: 'https://example.com/notes.pdf',
+                  mediaName: 'notes.pdf',
+                ),
+              ),
+              Builder(
+                builder: (ctx) => MessageInput(
+                  controller: ctrl,
+                  onSend: () {},
+                  onAttachTap: () => AttachmentSheet.show(
+                    ctx,
+                    onPicked: (_) {},
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('notes.pdf'), findsOneWidget);
+    expect(find.byIcon(Icons.attach_file_rounded), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.attach_file_rounded));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Gallery'), findsOneWidget);
+    expect(find.text('Camera'), findsOneWidget);
+    expect(find.text('Document'), findsOneWidget);
+    expect(find.text('Location'), findsNothing);
+    expect(find.text('Contact'), findsNothing);
+    expect(find.text('Poll'), findsNothing);
+    expect(find.text('Event'), findsNothing);
+    expect(find.text('AI images'), findsNothing);
+    expect(find.text('HD'), findsNothing);
+    expect(find.text('Recents'), findsOneWidget);
+
+    ctrl.dispose();
+  });
+
+  testWidgets('Video MessageBubble displays thumbnail preview and duration badge', (tester) async {
+    const pngBytesBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    final thumbBytes = UriData.parse('data:image/png;base64,$pngBytesBase64')
+        .contentAsBytes();
+
+    final videoMsg = ChatMessage(
+      id: 'vid_1',
+      chatId: 'c1',
+      senderId: 'u1',
+      text: '',
+      createdAt: DateTime(2026, 12, 16, 20, 46),
+      mediaType: MessageMediaType.video,
+      mediaUrl: 'https://example.com/clip.mp4',
+      mediaName: 'clip.mp4|dur:19',
+    );
+    expect(videoMsg.displayMediaName, 'clip.mp4');
+    expect(videoMsg.mediaDurationSecs, 19);
+    expect(videoMsg.videoThumbnailUrl, 'https://example.com/clip.mp4.thumb.jpg');
+
+    MessageBubble.cachePreviewBytes(videoMsg.id, thumbBytes);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: MessageBubble(
+            messageId: videoMsg.id,
+            text: videoMsg.text,
+            isMine: true,
+            mediaType: videoMsg.mediaType,
+            mediaUrl: videoMsg.mediaUrl,
+            mediaName: videoMsg.displayMediaName,
+            durationSecs: videoMsg.mediaDurationSecs,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
+    expect(find.text('0:19'), findsOneWidget);
+    expect(find.text('clip.mp4'), findsNothing);
+  });
+
+  testWidgets('AttachmentSheet supports numbered group selection and caption send', (tester) async {
+    const pngBytesBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    final sampleBytes = UriData.parse('data:image/png;base64,$pngBytesBase64')
+        .contentAsBytes();
+    List<PickedAttachment> sentBatch = [];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => Center(
+              child: ElevatedButton(
+                onPressed: () => AttachmentSheet.show(
+                  ctx,
+                  debugGalleryItems: [
+                    DebugGalleryItem(id: 'g1', bytes: sampleBytes),
+                    DebugGalleryItem(
+                      id: 'g2',
+                      bytes: sampleBytes,
+                      isVideo: true,
+                      durationSecs: 13,
+                    ),
+                    DebugGalleryItem(id: 'g3', bytes: sampleBytes),
+                  ],
+                  onPicked: (batch) => sentBatch = batch,
+                ),
+                child: const Text('Open Sheet'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open Sheet'));
+    await tester.pumpAndSettle();
+
+    final thumbs = find.descendant(
+      of: find.byType(SliverGrid),
+      matching: find.byType(GestureDetector),
+    );
+    expect(thumbs, findsNWidgets(3));
+
+    await tester.tap(thumbs.at(0));
+    await tester.tap(thumbs.at(1));
+    await tester.tap(thumbs.at(2));
+    await tester.pumpAndSettle();
+
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('2'), findsOneWidget);
+    expect(find.text('3'), findsNWidgets(2)); // tile badge 3 + send pill count 3
+    expect(find.text('Add a caption...'), findsOneWidget);
+
+    // Unselect middle item and confirm renumbering to 1, 2
+    await tester.ensureVisible(thumbs.at(1));
+    await tester.pumpAndSettle();
+    await tester.tap(thumbs.at(1));
+    await tester.pumpAndSettle();
+    expect(find.text('3'), findsNothing);
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('2'), findsNWidgets(2)); // tile badge 2 + send pill count 2
+
+    await tester.enterText(find.byType(TextField), 'Two photos');
+    await tester.tap(find.byIcon(Icons.send_rounded));
+    await tester.pumpAndSettle();
+
+    expect(sentBatch.length, 2);
+    expect(sentBatch[0].fileName, 'photo_g1.jpg');
+    expect(sentBatch[0].caption, '');
+    expect(sentBatch[1].fileName, 'photo_g3.jpg');
+    expect(sentBatch[1].caption, 'Two photos');
+  });
+
+  testWidgets(
+      'ConversationScreen places DP next to back button with bold name and Deaf/Hearing state',
+      (tester) async {
+    final auth = AuthController(_FakeAuthRepository());
+    final repo = _FakeConversationRepository();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: ConversationScreen(
+          chat: ChatPreview(
+            chatId: 'c_header',
+            peerId: 'p_header',
+            peerName: 'ashir 2',
+            peerUsername: 'ashir2',
+            lastMessage: 'Salam',
+            updatedAt: DateTime(2026, 12, 16, 21, 50),
+            peerRole: 'deaf',
+          ),
+          auth: auth,
+          repo: repo,
+          onStartVideoCall: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final backRect = tester.getRect(find.byType(GlassButton));
+    final avatarRect = tester.getRect(find.byType(AppAvatar));
+    final nameFinder = find.text('ashir 2');
+    final nameRect = tester.getRect(nameFinder);
+    final roleFinder = find.text('Deaf');
+    final roleRect = tester.getRect(roleFinder);
+
+    expect(avatarRect.left, greaterThan(backRect.right));
+    expect(nameRect.left, greaterThan(avatarRect.right));
+    expect(roleRect.top, greaterThanOrEqualTo(nameRect.bottom));
+
+    final nameWidget = tester.widget<Text>(nameFinder);
+    final roleWidget = tester.widget<Text>(roleFinder);
+    expect(nameWidget.style?.fontWeight, FontWeight.w700);
+    expect(roleWidget.style?.color, LafzioColors.light.tileEar);
+    expect(roleWidget.style?.color, isNot(nameWidget.style?.color));
+  });
+
+  testWidgets(
+      'ConversationScreen auto-shrinks long peer name on 1 line, wraps very long names to 2 lines, and MessageBubble wraps full document filename',
+      (tester) async {
+    final auth = AuthController(_FakeAuthRepository());
+    final repo = _FakeConversationRepository();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Center(
+          child: SizedBox(
+            width: 400,
+            child: ConversationScreen(
+              chat: ChatPreview(
+                chatId: 'c_long1',
+                peerId: 'p_long1',
+                peerName: 'Muhammad Ashir',
+                peerUsername: 'ashir',
+                lastMessage: 'Hi',
+                updatedAt: DateTime(2026, 12, 16, 22, 0),
+                peerRole: 'hearing',
+              ),
+              auth: auth,
+              repo: repo,
+              onStartVideoCall: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final shrunkName = tester.widget<Text>(find.text('Muhammad Ashir'));
+    expect(shrunkName.maxLines, 1);
+    expect(shrunkName.style?.fontSize, lessThan(17.0));
+    expect(tester.widget<Text>(find.text('Hearing')).style?.color,
+        LafzioColors.light.accent);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Center(
+          child: SizedBox(
+            width: 360,
+            child: ConversationScreen(
+              chat: ChatPreview(
+                chatId: 'c_long2',
+                peerId: 'p_long2',
+                peerName: 'Syed Muhammad Abdul Rehman Qureshi',
+                peerUsername: 'abdulrehman',
+                lastMessage: 'Hi',
+                updatedAt: DateTime(2026, 12, 16, 22, 0),
+                peerRole: 'deaf',
+              ),
+              auth: auth,
+              repo: repo,
+              onStartVideoCall: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final wrappedName =
+        tester.widget<Text>(find.text('Syed Muhammad Abdul Rehman Qureshi'));
+    expect(wrappedName.maxLines, 2);
+    expect(wrappedName.style?.fontSize, 13.0);
+
+    const longDoc = 'Week 8 and 9 Feature Engineering Presentation.pdf';
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: const Scaffold(
+          body: MessageBubble(
+            text: '',
+            isMine: true,
+            timeLabel: '10:09 pm',
+            mediaType: MessageMediaType.document,
+            mediaUrl: 'https://example.com/doc.pdf',
+            mediaName: longDoc,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final docWidget = tester.widget<Text>(find.text(longDoc));
+    expect(docWidget.maxLines, isNull);
+    expect(docWidget.softWrap, isTrue);
+  });
+}
+
+class _FakeConversationRepository extends ConversationRepository {
+  _FakeConversationRepository() : super(LocalDbService.instance);
+
+  @override
+  Future<List<ChatMessage>> loadCachedMessages(String chatId) async => [];
+
+  @override
+  Future<List<ChatMessage>> syncRemoteMessages(String chatId) async => [];
+
+  @override
+  Future<void> markIncomingRead({
+    required String chatId,
+    required String myUserId,
+  }) async {}
+
+  @override
+  Future<String?> fetchPeerRole(String peerId) async => null;
+}
+
+class _FakeCallDb extends LocalDbService {
+  _FakeCallDb({required this.calls, required this.avatarsByPeer})
+      : super.forTest();
+  final List<CallRecord> calls;
+  final Map<String, String> avatarsByPeer;
+
+  @override
+  Future<List<CallRecord>> getCalls() async => calls;
+
+  @override
+  Future<String?> getPeerAvatarUrl(String peerId) async =>
+      avatarsByPeer[peerId];
 }
 
 class _FakeAuthRepository extends AuthRepository {
